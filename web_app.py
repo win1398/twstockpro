@@ -256,7 +256,7 @@ def serve_sitemap():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "5.1.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "5.2.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -426,7 +426,7 @@ def _quick_reply_bar() -> dict:
     }
 
 
-def _build_stock_flex(stock: dict, verify: dict | None = None) -> dict:
+def _build_stock_flex(stock: dict, verify: dict | None = None, in_watchlist: bool = False) -> dict:
     chg = stock["daily_change_pct"]
     chg_color = "#4ADE80" if chg >= 0 else "#F87171"
     chg_arrow = "▲ +" if chg >= 0 else "▼ "
@@ -445,6 +445,11 @@ def _build_stock_flex(stock: dict, verify: dict | None = None) -> dict:
         f"點這裡看完整走勢圖 👉 {stock_url}"
     )
     share_uri = f"https://line.me/R/msg/text/?{quote(share_msg)}"
+    wl_btn = (
+        {"type": "button", "style": "secondary", "height": "sm", "action": {"type": "message", "label": "🗑️ 移除自選", "text": f"刪自選 {stock['symbol']}"}}
+        if in_watchlist else
+        {"type": "button", "style": "secondary", "height": "sm", "action": {"type": "message", "label": "⭐ 加入自選", "text": f"加自選 {stock['symbol']}"}}
+    )
 
     return {
         "type": "flex",
@@ -526,12 +531,7 @@ def _build_stock_flex(stock: dict, verify: dict | None = None) -> dict:
                         "layout": "horizontal",
                         "spacing": "sm",
                         "contents": [
-                            {
-                                "type": "button",
-                                "style": "secondary",
-                                "height": "sm",
-                                "action": {"type": "message", "label": "⭐ 加入自選", "text": f"加自選 {stock['symbol']}"},
-                            },
+                            wl_btn,
                             {
                                 "type": "button",
                                 "style": "secondary",
@@ -546,7 +546,7 @@ def _build_stock_flex(stock: dict, verify: dict | None = None) -> dict:
     }
 
 
-def _build_list_flex(title: str, subtitle: str, items: list[dict], footer_label: str, footer_uri: str) -> dict:
+def _build_list_flex(title: str, subtitle: str, items: list[dict], footer_label: str, footer_uri: str, removable: bool = False) -> dict:
     rows = []
     for it in items[:8]:
         lamp = "🟢" if it["strategy_score"] >= 68 else ("🔴" if it["strategy_score"] <= 38 else "🟡")
@@ -554,17 +554,28 @@ def _build_list_flex(title: str, subtitle: str, items: list[dict], footer_label:
         chg_col = "#16A34A" if chg >= 0 else "#DC2626"
         sign = "+" if chg >= 0 else ""
         label = it.get("label") or SEO_NAME_MAP.get(it["symbol"], it["symbol"])
+        row_contents = [
+            {"type": "text", "text": f"{lamp} {label}", "size": "sm", "weight": "bold", "color": "#0F172A", "flex": 5, "action": {"type": "message", "label": label[:18], "text": it["symbol"]}},
+            {"type": "text", "text": f"{it['close']}", "size": "sm", "weight": "bold", "color": "#334155", "align": "end", "flex": 3, "action": {"type": "message", "label": label[:18], "text": it["symbol"]}},
+            {"type": "text", "text": f"{sign}{chg}%", "size": "sm", "weight": "bold", "color": chg_col, "align": "end", "flex": 3, "action": {"type": "message", "label": label[:18], "text": it["symbol"]}},
+        ]
+        if removable:
+            row_contents.append({
+                "type": "text",
+                "text": "✕",
+                "size": "sm",
+                "weight": "bold",
+                "color": "#94A3B8",
+                "align": "end",
+                "flex": 1,
+                "action": {"type": "message", "label": "移除", "text": f"刪自選 {it['symbol']}"},
+            })
         rows.append({
             "type": "box",
             "layout": "horizontal",
-            "paddingTop": "8px",
-            "paddingBottom": "8px",
-            "action": {"type": "message", "label": label[:18], "text": it["symbol"]},
-            "contents": [
-                {"type": "text", "text": f"{lamp} {label}", "size": "sm", "weight": "bold", "color": "#0F172A", "flex": 5},
-                {"type": "text", "text": f"{it['close']}", "size": "sm", "weight": "bold", "color": "#334155", "align": "end", "flex": 3},
-                {"type": "text", "text": f"{sign}{chg}%", "size": "sm", "weight": "bold", "color": chg_col, "align": "end", "flex": 3},
-            ],
+            "paddingTop": "9px",
+            "paddingBottom": "9px",
+            "contents": row_contents,
         })
         rows.append({"type": "separator", "color": "#F1F5F9"})
 
@@ -735,10 +746,11 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
             _reply_line_messages(reply_token, [
                 _build_list_flex(
                     "⭐ 我的自選股體檢",
-                    "點任一檔直接看支撐壓力與提醒",
+                    "點股名看詳情｜點右側 ✕ 直接移除",
                     rows,
                     "🌐 到網站看完整走勢圖",
                     SITE_DOMAIN,
+                    removable=True,
                 )
             ])
             continue
@@ -769,7 +781,8 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
                     "text": f"哎呀，找不到「{sym}」這檔股票耶 😅\n可以試試看打「台積電」、「00878」或「NVDA」喔！",
                 }])
             else:
-                _reply_line_messages(reply_token, [_build_stock_flex(stock, verify)])
+                user_wl = ontology_engine.get_watchlist(user_id)
+                _reply_line_messages(reply_token, [_build_stock_flex(stock, verify, in_watchlist=(stock["symbol"] in user_wl))])
         else:
             _reply_line_messages(reply_token, [{
                 "type": "text",
