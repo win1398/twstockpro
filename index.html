@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TWStockPro 股票智能｜台美股 AI 即時分析與 LINE 查詢系統</title>
+<meta name="description" content="TWStockPro 股票智能：整合台美股即時技術指標、多策略評分、近30天跨平台社群輿情、語義本體 SQL 與形式化驗真，並與 LINE 官方帳號雙向串接。" />
+<style>
+  :root {
+    --bg:#060c1a; --panel:#0f172a; --card:#162033; --border:#24324a;
+    --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --accent2:#818cf8;
+    --up:#22c55e; --down:#ef4444; --warn:#f59e0b; --line:#06c755;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI","Microsoft JhengHei",sans-serif; background:radial-gradient(circle at top, #111d38 0%, var(--bg) 60%); color:var(--text); min-height:100vh; }
+  header { position:sticky; top:0; z-index:20; backdrop-filter:blur(12px); background:rgba(6,12,26,.85); border-bottom:1px solid var(--border); padding:14px 24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:800; font-size:20px; letter-spacing:.5px; }
+  .brand span.tag { font-size:11px; background:rgba(56,189,248,.16); color:var(--accent); padding:3px 8px; border-radius:999px; border:1px solid rgba(56,189,248,.35); }
+  .nav-tabs { display:flex; gap:8px; flex-wrap:wrap; }
+  .tab-btn { background:var(--card); color:var(--text); border:1px solid var(--border); padding:8px 14px; border-radius:10px; cursor:pointer; font-size:14px; font-weight:600; transition:.15s; }
+  .tab-btn.active { background:linear-gradient(135deg, var(--accent), var(--accent2)); color:#06101f; border-color:transparent; }
+  main { max-width:1200px; margin:24px auto; padding:0 18px 60px; }
+  .search-hero { background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:22px; margin-bottom:20px; box-shadow:0 16px 40px rgba(0,0,0,.35); }
+  .search-row { display:flex; gap:10px; flex-wrap:wrap; }
+  input[type=text] { flex:1; min-width:220px; padding:13px 16px; border-radius:12px; border:1px solid var(--border); background:#081020; color:#fff; font-size:16px; outline:none; }
+  input[type=text]:focus { border-color:var(--accent); }
+  .btn { padding:12px 20px; border-radius:12px; border:none; font-weight:700; font-size:15px; cursor:pointer; transition:.15s; }
+  .btn-primary { background:linear-gradient(135deg, #0ea5e9, #6366f1); color:#fff; }
+  .btn-line { background:var(--line); color:#fff; }
+  .btn:disabled { opacity:.55; cursor:wait; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  .chip { background:#101c33; border:1px solid var(--border); color:#cbd5e1; padding:5px 12px; border-radius:999px; font-size:13px; cursor:pointer; }
+  .chip:hover { border-color:var(--accent); color:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:16px; margin-bottom:18px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:18px; }
+  .price-big { font-size:34px; font-weight:800; margin:6px 0; }
+  .up { color:var(--up); } .down { color:var(--down); } .warn { color:var(--warn); }
+  .badge { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; }
+  .badge-up { background:rgba(34,197,94,.16); color:var(--up); }
+  .badge-down { background:rgba(239,68,68,.16); color:var(--down); }
+  .badge-warn { background:rgba(245,158,11,.16); color:var(--warn); }
+  canvas { width:100%; height:260px; display:block; background:#081020; border-radius:10px; border:1px solid var(--border); }
+  .section { display:none; } .section.active { display:block; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:10px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); }
+  a { color:var(--accent); text-decoration:none; }
+  pre { background:#081020; padding:12px; border-radius:10px; overflow-x:auto; font-size:13px; color:#cbd5e1; }
+  footer { text-align:center; color:var(--muted); font-size:12px; margin-top:40px; padding-top:20px; border-top:1px solid var(--border); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>📈 TWStockPro</span>
+    <span class="tag">twstockpro.com｜LINE 智能綁定</span>
+  </div>
+  <div class="nav-tabs">
+    <button class="tab-btn active" onclick="showTab('stock', this)">即時股票查詢</button>
+    <button class="tab-btn" onclick="showTab('intel', this)">近30天社群輿情</button>
+    <button class="tab-btn" onclick="showTab('ontology', this)">本體 SQL 倉儲</button>
+  </div>
+</header>
+
+<main>
+  <!-- 分頁 1：即時股票查詢 -->
+  <section id="tab-stock" class="section active">
+    <div class="search-hero">
+      <div class="search-row">
+        <input id="symbolInput" type="text" placeholder="輸入台股代碼（如 2330、0050、2317）或美股代碼（如 NVDA、AAPL）..." value="2330" onkeydown="if(event.key==='Enter') queryStock()" />
+        <button id="searchBtn" class="btn btn-primary" onclick="queryStock()">🔍 立即分析</button>
+        <button id="pushLineBtn" class="btn btn-line" onclick="pushCurrentToLine()">💬 推播到 LINE 官方帳號</button>
+      </div>
+      <div class="chips">
+        <span style="font-size:12px;color:var(--muted);align-self:center;">熱門快查：</span>
+        <button class="chip" onclick="quickSearch('2330')">2330 台積電</button>
+        <button class="chip" onclick="quickSearch('0050')">0050 元大台灣50</button>
+        <button class="chip" onclick="quickSearch('2317')">2317 鴻海</button>
+        <button class="chip" onclick="quickSearch('2454')">2454 聯發科</button>
+        <button class="chip" onclick="quickSearch('NVDA')">NVDA 輝達</button>
+        <button class="chip" onclick="quickSearch('AAPL')">AAPL 蘋果</button>
+        <button class="chip" onclick="quickSearch('TSLA')">TSLA 特斯拉</button>
+      </div>
+      <div id="statusMsg" style="margin-top:10px;font-size:13px;color:var(--muted);"></div>
+    </div>
+
+    <div id="stockResult" style="display:none;">
+      <div class="grid">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong id="rSymbol" style="font-size:18px;"></strong>
+            <span id="rStance" class="badge"></span>
+          </div>
+          <div id="rName" style="font-size:12px;color:var(--muted);margin-top:2px;"></div>
+          <div id="rPrice" class="price-big"></div>
+          <div id="rChange" style="font-size:14px;font-weight:700;"></div>
+          <div id="rMeta" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+        </div>
+
+        <div class="card">
+          <h4 style="margin:0 0 10px;color:var(--accent);">技術指標與關鍵點位</h4>
+          <div id="rMetrics" style="font-size:14px;line-height:1.85;"></div>
+        </div>
+
+        <div class="card">
+          <h4 style="margin:0 0 10px;color:var(--accent);">策略訊號與風險警報</h4>
+          <ul id="rSignals" style="padding-left:18px;margin:0;font-size:13px;line-height:1.75;"></ul>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <h4 style="margin:0;">近 60 交易日收盤走勢與均線（白線：收盤｜藍線：MA5｜橘線：MA20）</h4>
+          <span id="rVerifyBadge" class="badge badge-up"></span>
+        </div>
+        <canvas id="priceChart" width="1100" height="260"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <!-- 分頁 2：近 30 天社群輿情 -->
+  <section id="tab-intel" class="section">
+    <div class="search-hero">
+      <div class="search-row">
+        <input id="intelInput" type="text" placeholder="輸入關鍵字（例如 NVIDIA、AI Agent、TSMC、Bitcoin）..." value="NVIDIA" onkeydown="if(event.key==='Enter') queryIntel()" />
+        <button id="intelBtn" class="btn btn-primary" onclick="queryIntel()">🔥 搜尋近30天社群情報</button>
+      </div>
+    </div>
+    <div class="card"><table id="intelTable"><tr><td style="color:var(--muted);">點擊上方按鈕開始即時抓取跨平台社群與預測市場情報。</td></tr></table></div>
+  </section>
+
+  <!-- 分頁 3：本體 SQL 倉儲 -->
+  <section id="tab-ontology" class="section">
+    <div class="search-hero">
+      <div class="chips" style="margin-top:0;">
+        <button class="btn btn-primary" onclick="queryOntology('latest_stock_scores')">📊 最新股票評分排行 SQL</button>
+        <button class="btn btn-primary" onclick="queryOntology('top_community_sources')">🌐 社群熱度統計 SQL</button>
+        <button class="btn btn-primary" onclick="queryOntology('verification_pass_rate')">🛡️ 形式化驗真通過率 SQL</button>
+        <button class="tab-btn" onclick="queryOntology('fake_metric_test')">⚠️ 測試防幻覺澄清機制</button>
+      </div>
+    </div>
+    <div id="ontologyOut" class="card"><p style="color:var(--muted);margin:0;">選擇上方標準業務指標，執行 Auto Ontology 統一口徑可核對 SQL。</p></div>
+  </section>
+
+  <footer>
+    TWStockPro 股票智能（twstockpro.com）｜已整合 LINE 官方帳號雙向查詢與推播｜
+    <a href="/privacy">隱私權政策</a> ｜ <a href="/terms">服務條款與免責聲明</a><br/>
+    ※ 本平台所有行情與分析僅供學習與技術研究參考，不構成任何投資建議。
+  </footer>
+</main>
+
+<script>
+let currentSymbol = "2330.TW";
+
+function showTab(name, btn) {
+  document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  btn.classList.add('active');
+}
+
+function quickSearch(sym) {
+  document.getElementById('symbolInput').value = sym;
+  queryStock();
+}
+
+async function queryStock() {
+  const raw = document.getElementById('symbolInput').value.trim() || '2330';
+  const btn = document.getElementById('searchBtn');
+  const status = document.getElementById('statusMsg');
+  btn.disabled = true;
+  status.textContent = `⏳ 正在即時抓取 ${raw} 行情、計算多策略指標並執行形式化驗真...`;
+
+  try {
+    const resp = await fetch(`/api/stock?symbol=${encodeURIComponent(raw)}`);
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      status.innerHTML = `<span class="down">❌ 查詢失敗：${data.error || '請確認代碼是否正確'}</span>`;
+      return;
+    }
+    const s = data.stock;
+    const v = data.verification;
+    currentSymbol = s.symbol;
+    status.innerHTML = `✅ 已更新 <strong>${s.symbol}</strong> 最新數據（交易日 ${s.trade_date}）`;
+    document.getElementById('stockResult').style.display = 'block';
+
+    document.getElementById('rSymbol').textContent = s.symbol;
+    document.getElementById('rName').textContent = `${s.short_name}｜交易所：${s.exchange}`;
+    const stanceEl = document.getElementById('rStance');
+    stanceEl.textContent = `評分 ${s.strategy_score}｜${s.stance}`;
+    stanceEl.className = 'badge ' + (s.strategy_score >= 68 ? 'badge-up' : (s.strategy_score <= 38 ? 'badge-down' : 'badge-warn'));
+
+    const isUp = s.daily_change_pct >= 0;
+    document.getElementById('rPrice').innerHTML = `${s.close} <span style="font-size:15px;color:var(--muted);">${s.currency}</span>`;
+    document.getElementById('rChange').innerHTML = `<span class="${isUp ? 'up' : 'down'}">${isUp ? '▲ +' : '▼ '}${s.daily_change_pct}%（昨收 ${s.prev_close}）</span>`;
+    document.getElementById('rMeta').textContent = `成交量：${Number(s.volume).toLocaleString()}｜年化波動率：${s.vol_annual_pct}%`;
+
+    document.getElementById('rMetrics').innerHTML = `
+      MA5 / MA20 / MA60：<strong>${s.ma5 ?? '-'} / ${s.ma20 ?? '-'} / ${s.ma60 ?? '-'}</strong><br/>
+      RSI(14)：<strong>${s.rsi14 ?? '-'}</strong>｜MACD 柱狀：<strong>${s.macd_hist}</strong><br/>
+      布林上下軌：<strong>${s.boll_lower} ~ ${s.boll_upper}</strong><br/>
+      近 20 日支撐 / 壓力：<strong>${s.support_20d} / ${s.resistance_20d}</strong>
+    `;
+
+    const sigHtml = [
+      ...(s.signals || []).map(x => `<li>✅ ${x}</li>`),
+      ...(s.alerts || []).map(x => `<li class="warn">⚠️ ${x}</li>`)
+    ].join('');
+    document.getElementById('rSignals').innerHTML = sigHtml || '<li>暫無特殊訊號</li>';
+
+    const vb = document.getElementById('rVerifyBadge');
+    vb.textContent = `🛡️ Formal Math 驗真：${v.passed_checks}/${v.total_checks} 通過`;
+    vb.className = 'badge ' + (v.all_passed ? 'badge-up' : 'badge-down');
+
+    drawChart(s.history || []);
+  } catch (err) {
+    status.innerHTML = `<span class="down">❌ 網路錯誤：${err.message}</span>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function drawChart(hist) {
+  const canvas = document.getElementById('priceChart');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!hist.length) return;
+
+  const vals = [];
+  hist.forEach(d => { vals.push(d.close); if (d.ma5) vals.push(d.ma5); if (d.ma20) vals.push(d.ma20); });
+  const minV = Math.min(...vals) * 0.985;
+  const maxV = Math.max(...vals) * 1.015;
+  const padL = 62, padR = 20, padT = 20, padB = 30;
+  const xAt = i => padL + (i / Math.max(1, hist.length - 1)) * (W - padL - padR);
+  const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * (H - padT - padB);
+
+  // 水平格線與價格刻度
+  ctx.strokeStyle = '#1e293b'; ctx.fillStyle = '#94a3b8'; ctx.font = '12px sans-serif';
+  for (let g = 0; g <= 4; g++) {
+    const val = minV + (g / 4) * (maxV - minV);
+    const y = yAt(val);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(val.toFixed(1), 8, y + 4);
+  }
+
+  function plotLine(key, color, width) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+    let started = false;
+    hist.forEach((d, i) => {
+      if (d[key] == null) return;
+      const x = xAt(i), y = yAt(d[key]);
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    });
+    ctx.stroke();
+  }
+
+  plotLine('ma20', '#f59e0b', 2);
+  plotLine('ma5', '#38bdf8', 2);
+  plotLine('close', '#f8fafc', 2.5);
+
+  // X軸日期標記
+  ctx.fillStyle = '#94a3b8';
+  [0, Math.floor(hist.length / 2), hist.length - 1].forEach(idx => {
+    if (hist[idx]) ctx.fillText(hist[idx].date, xAt(idx) - 14, H - 8);
+  });
+}
+
+async function pushCurrentToLine() {
+  const btn = document.getElementById('pushLineBtn');
+  const status = document.getElementById('statusMsg');
+  btn.disabled = true;
+  status.textContent = `⏳ 正在將 ${currentSymbol} 推播至 LINE 官方帳號「股票智能」...`;
+  try {
+    const resp = await fetch('/api/push-line', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: currentSymbol })
+    });
+    const data = await resp.json();
+    const ok = data.push_result?.pushed_channels?.some(c => c.status === 200);
+    status.innerHTML = ok
+      ? `<span class="up">✅ 已成功推播 ${data.symbol} 快訊至 LINE 官方帳號！請查看手機 LINE。</span>`
+      : `<span class="warn">⚠️ 推播回應：${JSON.stringify(data.push_result)}</span>`;
+  } catch (err) {
+    status.innerHTML = `<span class="down">❌ 推播失敗：${err.message}</span>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function queryIntel() {
+  const topic = document.getElementById('intelInput').value.trim() || 'NVIDIA';
+  const btn = document.getElementById('intelBtn');
+  btn.disabled = true;
+  document.getElementById('intelTable').innerHTML = '<tr><td>⏳ 正在並行搜尋跨平台近 30 天社群情報...</td></tr>';
+  try {
+    const resp = await fetch(`/api/intel?topic=${encodeURIComponent(topic)}&days=30`);
+    const data = await resp.json();
+    const rows = (data.items || []).map(i => `<tr>
+      <td>${i.source}</td><td><strong>${i.signal_score}</strong></td><td>${i.created_at}</td>
+      <td><a href="${i.url}" target="_blank">${i.title}</a><div style="font-size:12px;color:var(--muted);">${i.summary}</div></td>
+    </tr>`).join('');
+    document.getElementById('intelTable').innerHTML = `<thead><tr><th>平台</th><th>熱度</th><th>日期</th><th>討論與連結</th></tr></thead><tbody>${rows || '<tr><td colspan="4">查無資料</td></tr>'}</tbody>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function queryOntology(metric) {
+  const out = document.getElementById('ontologyOut');
+  out.innerHTML = '⏳ 正在執行語義本體口徑檢核與 SQL...';
+  const resp = await fetch(`/api/ontology?metric=${encodeURIComponent(metric)}`);
+  const d = await resp.json();
+  if (d.status !== 'VERIFIED_OK') {
+    out.innerHTML = `<span class="badge badge-warn">防幻覺澄清機制觸發</span><h3>${d.requested_metric}</h3><p>${d.message}</p><pre>${JSON.stringify(d.available_metrics, null, 2)}</pre>`;
+    return;
+  }
+  out.innerHTML = `<span class="badge badge-up">統一口徑 SQL 已核對</span><h3 style="margin:10px 0 6px;">${d.label}</h3><pre>${d.sql}</pre><pre>${JSON.stringify(d.rows, null, 2)}</pre>`;
+}
+
+// 頁面載入時支援 ?symbol=NVDA 直連查詢
+const params = new URLSearchParams(window.location.search);
+const initSym = params.get('symbol') || '2330';
+document.getElementById('symbolInput').value = initSym;
+queryStock();
+</script>
+</body>
+</html>
