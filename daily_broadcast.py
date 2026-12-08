@@ -60,28 +60,27 @@ def main():
         rows = [r for r in pool.map(_fetch, HOT_LIST) if r]
     rows.sort(key=lambda x: x["strategy_score"], reverse=True)
 
-    lines = [f"⏰ 盤後推播時間：{tw_now} (台北時間)", ""]
+    lines = [f"午安！今天（{tw_now[:10]}）收盤重點幫你整理好了 👇", ""]
     if "error" not in twii:
         sign = "+" if twii["daily_change_pct"] >= 0 else ""
-        arrow = "🔺" if twii["daily_change_pct"] >= 0 else "🔻"
+        arrow = "▲" if twii["daily_change_pct"] >= 0 else "▼"
         lines.append(
-            f"🇹🇼 【台股加權大盤 (^TWII)】\n"
-            f"收盤：{twii['close']} {arrow}{sign}{twii['daily_change_pct']}%\n"
-            f"評分：{twii['strategy_score']}分（{twii['stance']}）\n"
-            f"20日支撐/壓力：{twii['support_20d']} / {twii['resistance_20d']}\n"
+            f"🇹🇼 台股加權大盤\n"
+            f"收盤 {twii['close']}（{arrow} {sign}{twii['daily_change_pct']}%）\n"
+            f"近期支撐 {twii['support_20d']} ／ 壓力 {twii['resistance_20d']}\n"
         )
 
-    lines.append("🔥 【台美股熱門多空紅綠燈排行】")
+    lines.append("🔥 大家今天都在盯這幾檔：")
     for idx, r in enumerate(rows, start=1):
         lamp = "🟢" if r["strategy_score"] >= 68 else ("🔴" if r["strategy_score"] <= 38 else "🟡")
         sign = "+" if r["daily_change_pct"] >= 0 else ""
-        lines.append(f"{idx}. {lamp} {r['label']}({r['symbol']}) {r['close']} ({sign}{r['daily_change_pct']}%)｜{r['strategy_score']}分")
+        lines.append(f"{lamp} {r['label']}  {r['close']}（{sign}{r['daily_change_pct']}%）")
 
-    lines.append("\n💡 直接在聊天室輸入「台積電」、「00878」或「自選」即可查詳細診斷！")
-    lines.append("🌐 互動走勢圖（1天~5年拖拉）：https://twstockpro.com")
-    lines.append("※ 以上資訊僅作技術學習與研究參考，不構成任何投資建議。")
+    lines.append("\n想看哪一檔的詳細走勢？\n直接回覆股名（像「台積電」）就行囉！")
+    lines.append("🌐 完整互動走勢圖：\nhttps://twstockpro.com")
+    lines.append("\n※ 資料僅供參考，投資請自行評估風險。")
 
-    res = push_webhook_notification("📈 TWStockPro 每日盤後大盤＋熱門紅綠燈", "\n".join(lines))
+    res = push_webhook_notification("📈 今日台股盤後重點整理", "\n".join(lines))
     print("DAILY_BROADCAST_RESULT:", res)
 
 

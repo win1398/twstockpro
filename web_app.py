@@ -256,7 +256,7 @@ def serve_sitemap():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "5.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "5.1.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -372,75 +372,233 @@ def _reply_line_messages(reply_token: str, messages: list[dict]) -> None:
     )
 
 
-def _build_stock_flex(stock: dict, verify: dict) -> dict:
+def _human_stance(score: int) -> tuple[str, str]:
+    if score >= 68:
+        return "🟢 偏多強勢", "#16A34A"
+    if score <= 38:
+        return "🔴 偏弱觀望", "#DC2626"
+    return "🟡 區間整理", "#D97706"
+
+
+def _human_tip(stock: dict) -> str:
+    ma5, ma20, ma60 = stock.get("ma5"), stock.get("ma20"), stock.get("ma60")
+    close = stock["close"]
+    rsi = stock.get("rsi14") or 50
+    vol = stock.get("vol_annual_pct") or 0
+    tips = []
+    if ma60 and close > ma60:
+        tips.append("股價站穩季線上方，中線走勢相對穩健")
+    elif ma60:
+        tips.append("股價目前在季線下方，反彈先看壓力位")
+    if rsi >= 70:
+        tips.append("短線漲幅偏熱，別急著追高")
+    elif rsi <= 30:
+        tips.append("短線跌幅較深，可留意止跌訊號")
+    elif ma5 and ma20 and ma5 > ma20:
+        tips.append("短線均線翻揚，動能還不錯")
+    else:
+        tips.append("短線還在整理，先觀察支撐守不守得住")
+    if vol >= 45:
+        tips.append("近期震盪較大，記得控制倉位")
+    return "；".join(tips[:2]) + "。"
+
+
+def _kv_row(label: str, value: str, val_color: str = "#0F172A") -> dict:
+    return {
+        "type": "box",
+        "layout": "horizontal",
+        "contents": [
+            {"type": "text", "text": label, "size": "sm", "color": "#64748B", "flex": 4},
+            {"type": "text", "text": value, "size": "sm", "color": val_color, "weight": "bold", "align": "end", "flex": 5},
+        ],
+    }
+
+
+def _quick_reply_bar() -> dict:
+    return {
+        "items": [
+            {"type": "action", "action": {"type": "message", "label": "🔥 熱門排行", "text": "熱門"}},
+            {"type": "action", "action": {"type": "message", "label": "🇹🇼 台股大盤", "text": "大盤"}},
+            {"type": "action", "action": {"type": "message", "label": "⭐ 我的自選", "text": "自選"}},
+            {"type": "action", "action": {"type": "message", "label": "📈 台積電", "text": "台積電"}},
+            {"type": "action", "action": {"type": "message", "label": "💬 市場話題", "text": "輿情 AI"}},
+        ]
+    }
+
+
+def _build_stock_flex(stock: dict, verify: dict | None = None) -> dict:
     chg = stock["daily_change_pct"]
-    chg_color = "#22C55E" if chg >= 0 else "#EF4444"
-    chg_prefix = "+" if chg >= 0 else ""
-    badge_color = "#22C55E" if stock["strategy_score"] >= 68 else ("#EF4444" if stock["strategy_score"] <= 38 else "#F59E0B")
-    alerts_text = "；".join(stock["alerts"]) if stock.get("alerts") else "目前無重大異常波動警報"
+    chg_color = "#4ADE80" if chg >= 0 else "#F87171"
+    chg_arrow = "▲ +" if chg >= 0 else "▼ "
+    stance_label, stance_color = _human_stance(stock["strategy_score"])
+    disp_name = SEO_NAME_MAP.get(stock["symbol"], stock.get("short_name") or stock["symbol"])
+    rsi_val = stock.get("rsi14")
+    rsi_tag = "偏熱" if (rsi_val and rsi_val >= 70) else ("偏冷" if (rsi_val and rsi_val <= 30) else "中性")
+    tip_text = _human_tip(stock)
+    stock_url = f"{SITE_DOMAIN}/stock/{quote(stock['symbol'])}"
 
     share_msg = (
-        f"📈 我用 TWStockPro 股票智能查了 {stock['symbol']}："
-        f"收盤 {stock['close']} ({chg_prefix}{chg}%)｜評分 {stock['strategy_score']}分（{stock['stance']}）"
-        f"｜20日支撐 {stock['support_20d']} / 壓力 {stock['resistance_20d']}！"
-        f"免費查台美股與60日均線圖 👉 {SITE_DOMAIN}/?symbol={stock['symbol']}"
+        f"幫你查了一下 {disp_name} 📈\n"
+        f"最新收盤：{stock['close']} {stock['currency']}（{chg_arrow}{abs(chg)}%）\n"
+        f"盤面狀態：{stance_label}\n"
+        f"近期支撐 {stock['support_20d']} ／ 壓力 {stock['resistance_20d']}\n"
+        f"點這裡看完整走勢圖 👉 {stock_url}"
     )
     share_uri = f"https://line.me/R/msg/text/?{quote(share_msg)}"
 
     return {
         "type": "flex",
-        "altText": f"TWStockPro {stock['symbol']} 收盤 {stock['close']} ({chg_prefix}{chg}%)",
+        "altText": f"{disp_name} 收盤 {stock['close']}（{chg_arrow}{abs(chg)}%）",
+        "quickReply": _quick_reply_bar(),
         "contents": {
             "type": "bubble",
             "header": {
                 "type": "box",
                 "layout": "vertical",
                 "backgroundColor": "#0F172A",
+                "paddingAll": "18px",
                 "contents": [
-                    {"type": "text", "text": "TWStockPro 股票智能診斷", "color": "#38BDF8", "size": "xs", "weight": "bold"},
-                    {"type": "text", "text": f"{stock['symbol']}  {stock['close']} {stock['currency']}", "color": "#FFFFFF", "size": "xl", "weight": "bold", "margin": "sm"},
-                    {"type": "text", "text": f"日漲跌 {chg_prefix}{chg}%｜交易日 {stock['trade_date']}", "color": chg_color, "size": "sm", "weight": "bold", "margin": "xs"},
+                    {"type": "text", "text": disp_name, "color": "#94A3B8", "size": "sm", "weight": "bold"},
+                    {
+                        "type": "box",
+                        "layout": "baseline",
+                        "margin": "sm",
+                        "contents": [
+                            {"type": "text", "text": f"{stock['close']}", "color": "#FFFFFF", "size": "xxl", "weight": "bold", "flex": 0},
+                            {"type": "text", "text": f" {stock['currency']}", "color": "#94A3B8", "size": "sm", "margin": "xs", "flex": 0},
+                        ],
+                    },
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "margin": "sm",
+                        "contents": [
+                            {"type": "text", "text": f"{chg_arrow}{abs(chg)}%", "color": chg_color, "size": "sm", "weight": "bold", "flex": 1},
+                            {"type": "text", "text": stance_label, "color": "#FFFFFF", "size": "xs", "weight": "bold", "align": "end", "flex": 1},
+                        ],
+                    },
                 ],
             },
             "body": {
                 "type": "box",
                 "layout": "vertical",
                 "spacing": "sm",
+                "paddingAll": "18px",
                 "contents": [
-                    {"type": "text", "text": f"策略評分：{stock['strategy_score']} 分（{stock['stance']}）", "weight": "bold", "color": badge_color, "size": "md"},
-                    {"type": "separator", "margin": "sm"},
-                    {"type": "text", "text": f"均線 MA5/20/60：{stock['ma5']} / {stock['ma20']} / {stock['ma60']}", "size": "sm", "color": "#334155", "wrap": True},
-                    {"type": "text", "text": f"RSI(14)：{stock['rsi14']}｜區間風報比：{stock.get('rr_ratio', '-')}", "size": "sm", "color": "#334155"},
-                    {"type": "text", "text": f"20日支撐 / 壓力：{stock['support_20d']} / {stock['resistance_20d']}", "size": "sm", "color": "#334155"},
-                    {"type": "text", "text": f"⚠️ {alerts_text}", "size": "xs", "color": "#B45309", "wrap": True, "margin": "sm"},
-                    {"type": "text", "text": f"💡 傳送「加自選 {stock['symbol']}」可加入雲端自選股", "size": "xxs", "color": "#64748B", "margin": "sm"},
-                    {"type": "text", "text": "※ 僅供技術研究參考，非投資建議。", "size": "xxs", "color": "#94A3B8"},
+                    _kv_row("近期支撐", f"{stock['support_20d']}", "#16A34A"),
+                    _kv_row("近期壓力", f"{stock['resistance_20d']}", "#DC2626"),
+                    {"type": "separator", "margin": "md"},
+                    _kv_row("5日均線", f"{stock['ma5'] or '-'}"),
+                    _kv_row("20日均線（月線）", f"{stock['ma20'] or '-'}"),
+                    _kv_row("60日均線（季線）", f"{stock['ma60'] or '-'}"),
+                    _kv_row("RSI 強弱", f"{rsi_val or '-'}（{rsi_tag}）"),
+                    {"type": "separator", "margin": "md"},
+                    {
+                        "type": "box",
+                        "layout": "vertical",
+                        "margin": "md",
+                        "backgroundColor": "#F8FAFC",
+                        "cornerRadius": "8px",
+                        "paddingAll": "12px",
+                        "contents": [
+                            {"type": "text", "text": "💬 盤面小提醒", "size": "xs", "weight": "bold", "color": "#0F172A"},
+                            {"type": "text", "text": tip_text, "size": "xs", "color": "#475569", "wrap": True, "margin": "xs"},
+                        ],
+                    },
+                    {"type": "text", "text": f"資料日期：{stock['trade_date']}｜僅供研究參考", "size": "xxs", "color": "#94A3B8", "margin": "md", "align": "center"},
                 ],
             },
             "footer": {
                 "type": "box",
                 "layout": "vertical",
                 "spacing": "sm",
+                "paddingAll": "14px",
                 "contents": [
                     {
                         "type": "button",
                         "style": "primary",
-                        "color": "#0284C7",
-                        "action": {
-                            "type": "uri",
-                            "label": "🌐 看 60 日均線與 4 大策略",
-                            "uri": f"{SITE_DOMAIN}/?symbol={stock['symbol']}",
-                        },
+                        "color": "#2563EB",
+                        "height": "sm",
+                        "action": {"type": "uri", "label": "📈 看互動走勢圖（1天～5年）", "uri": stock_url},
                     },
                     {
-                        "type": "button",
-                        "style": "secondary",
-                        "action": {
-                            "type": "uri",
-                            "label": "📤 分享這份診斷給股友",
-                            "uri": share_uri,
-                        },
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "sm",
+                        "contents": [
+                            {
+                                "type": "button",
+                                "style": "secondary",
+                                "height": "sm",
+                                "action": {"type": "message", "label": "⭐ 加入自選", "text": f"加自選 {stock['symbol']}"},
+                            },
+                            {
+                                "type": "button",
+                                "style": "secondary",
+                                "height": "sm",
+                                "action": {"type": "uri", "label": "📤 分享股友", "uri": share_uri},
+                            },
+                        ],
                     },
+                ],
+            },
+        },
+    }
+
+
+def _build_list_flex(title: str, subtitle: str, items: list[dict], footer_label: str, footer_uri: str) -> dict:
+    rows = []
+    for it in items[:8]:
+        lamp = "🟢" if it["strategy_score"] >= 68 else ("🔴" if it["strategy_score"] <= 38 else "🟡")
+        chg = it["daily_change_pct"]
+        chg_col = "#16A34A" if chg >= 0 else "#DC2626"
+        sign = "+" if chg >= 0 else ""
+        label = it.get("label") or SEO_NAME_MAP.get(it["symbol"], it["symbol"])
+        rows.append({
+            "type": "box",
+            "layout": "horizontal",
+            "paddingTop": "8px",
+            "paddingBottom": "8px",
+            "action": {"type": "message", "label": label[:18], "text": it["symbol"]},
+            "contents": [
+                {"type": "text", "text": f"{lamp} {label}", "size": "sm", "weight": "bold", "color": "#0F172A", "flex": 5},
+                {"type": "text", "text": f"{it['close']}", "size": "sm", "weight": "bold", "color": "#334155", "align": "end", "flex": 3},
+                {"type": "text", "text": f"{sign}{chg}%", "size": "sm", "weight": "bold", "color": chg_col, "align": "end", "flex": 3},
+            ],
+        })
+        rows.append({"type": "separator", "color": "#F1F5F9"})
+
+    if rows:
+        rows.pop()
+
+    return {
+        "type": "flex",
+        "altText": title,
+        "quickReply": _quick_reply_bar(),
+        "contents": {
+            "type": "bubble",
+            "header": {
+                "type": "box",
+                "layout": "vertical",
+                "backgroundColor": "#0F172A",
+                "paddingAll": "16px",
+                "contents": [
+                    {"type": "text", "text": title, "color": "#FFFFFF", "size": "md", "weight": "bold"},
+                    {"type": "text", "text": subtitle, "color": "#94A3B8", "size": "xs", "margin": "xs"},
+                ],
+            },
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "14px",
+                "contents": rows or [{"type": "text", "text": "目前暫無資料", "size": "sm", "color": "#64748B"}],
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "12px",
+                "contents": [
+                    {"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "action": {"type": "uri", "label": footer_label, "uri": footer_uri}}
                 ],
             },
         },
@@ -474,86 +632,130 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
         user_id = event.get("source", {}).get("userId", "anonymous")
         user_text = (msg.get("text") or "").strip()
 
-        # 1. 說明 / 指令選單
-        if user_text.lower() in {"help", "說明", "教學", "選單", "指令"}:
+        # 1. 說明 / 指令選單（親切無 AI 味、精準斷行）
+        if user_text.lower() in {"help", "說明", "教學", "選單", "指令", "嗨", "你好", "hi", "hello"}:
             _reply_line_messages(reply_token, [{
                 "type": "text",
+                "quickReply": _quick_reply_bar(),
                 "text": (
-                    "📈 TWStockPro 股票智能指令大全：\n\n"
-                    "1️⃣ 查個股（中英文皆可）：\n"
-                    "   輸入「台積電」、「2330」、「00878」、「輝達」、「NVDA」、「大盤」\n"
-                    "2️⃣ 熱門股多空排行：\n"
-                    "   輸入「熱門」或「排行」\n"
-                    "3️⃣ 個人雲端自選股體檢：\n"
-                    "   輸入「加自選 2330」、「刪自選 2330」、「自選」\n"
-                    "4️⃣ 近30天跨平台社群輿情：\n"
-                    "   輸入「輿情 AI」或「輿情 輝達」\n\n"
-                    f"🌐 獨立完整網站：{SITE_DOMAIN}"
+                    "哈囉！歡迎來到 TWStockPro 👋\n"
+                    "這裡幫你快速看台美股重點：\n\n"
+                    "🔍 查個股\n"
+                    "直接打股名或代碼就好\n"
+                    "例如：台積電、00878、NVDA\n\n"
+                    "🔥 看熱門\n"
+                    "輸入「熱門」看大家在盯哪些股\n\n"
+                    "⭐ 管自選\n"
+                    "輸入「自選」一次體檢你的持股\n\n"
+                    "點下面快捷按鈕馬上試試看 👇"
                 ),
             }])
             continue
 
-        # 2. 熱門多空紅綠燈排行
+        # 2. 熱門多空紅綠燈排行（升級為可點擊 Flex 卡片）
         if user_text in {"熱門", "排行", "排行榜", "熱門股"}:
             hot = _get_hot_stocks()
-            lines = ["🔥 【台美股熱門即時多空紅綠燈排行】\n"]
-            for i, h in enumerate(hot, start=1):
-                lamp = "🟢" if h["strategy_score"] >= 68 else ("🔴" if h["strategy_score"] <= 38 else "🟡")
-                sign = "+" if h["daily_change_pct"] >= 0 else ""
-                lines.append(f"{i}. {lamp} {h['label']}({h['symbol']}) {h['close']} ({sign}{h['daily_change_pct']}%)｜{h['strategy_score']}分")
-            lines.append(f"\n💡 直接輸入任一代碼看詳細診斷\n🌐 完整網站：{SITE_DOMAIN}")
-            _reply_line_messages(reply_token, [{"type": "text", "text": "\n".join(lines)}])
+            _reply_line_messages(reply_token, [
+                _build_list_flex(
+                    "🔥 熱門台美股多空排行",
+                    "點任一檔直接看詳細支撐與壓力",
+                    hot,
+                    "🌐 開啟完整互動網站",
+                    SITE_DOMAIN,
+                )
+            ])
             continue
 
         # 3. 雲端自選股：加自選 / 刪自選 / 自選一鍵體檢
         if user_text.startswith("加自選"):
             target = user_text[3:].strip()
             if not target:
-                _reply_line_messages(reply_token, [{"type": "text", "text": "請輸入代碼或中文名稱，例如：加自選 2330 或 加自選 台積電"}])
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": "想把哪一檔加進自選呢？\n直接傳「加自選 台積電」或\n「加自選 00878」就可以囉！",
+                }])
                 continue
             norm = normalize_symbol(target)
+            disp = SEO_NAME_MAP.get(norm, norm)
             wl = ontology_engine.add_watchlist(user_id, norm)
-            _reply_line_messages(reply_token, [{"type": "text", "text": f"⭐ 已將 {norm} 加入您的雲端自選股！\n目前自選清單：{', '.join(wl)}\n\n隨時輸入「自選」即可一鍵全盤體檢！"}])
+            _reply_line_messages(reply_token, [{
+                "type": "text",
+                "quickReply": _quick_reply_bar(),
+                "text": (
+                    f"⭐ 已經幫你把 {disp}\n"
+                    f"加進自選股囉！\n\n"
+                    f"目前共追蹤 {len(wl)} 檔：\n"
+                    f"{'、'.join(wl)}\n\n"
+                    "隨時點下面「⭐ 我的自選」\n"
+                    "就能一次幫你全部檢查一遍！"
+                ),
+            }])
             continue
 
         if user_text.startswith("刪自選"):
             target = user_text[3:].strip()
             norm = normalize_symbol(target)
             wl = ontology_engine.remove_watchlist(user_id, norm)
-            _reply_line_messages(reply_token, [{"type": "text", "text": f"🗑️ 已移除 {norm}。\n目前自選清單：{', '.join(wl) if wl else '（目前為空）'}"}])
+            _reply_line_messages(reply_token, [{
+                "type": "text",
+                "quickReply": _quick_reply_bar(),
+                "text": (
+                    f"👌 已幫你把 {norm} 移除囉！\n"
+                    f"目前追蹤：{'、'.join(wl) if wl else '還沒加入任何股票'}"
+                ),
+            }])
             continue
 
         if user_text in {"自選", "自選股", "我的自選", "體檢"}:
             wl = ontology_engine.get_watchlist(user_id)
             if not wl:
-                _reply_line_messages(reply_token, [{"type": "text", "text": "您還沒有設定自選股喔！\n傳送「加自選 2330」或「加自選 NVDA」即可建立專屬自選股清單。"}])
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": (
+                        "你的自選股目前還是空的喔！\n\n"
+                        "先隨便查一檔股票（像「台積電」），\n"
+                        "點卡片下方的「⭐ 加入自選」\n"
+                        "就能一鍵收進來了！"
+                    ),
+                }])
                 continue
-            lines = ["⭐ 【您的雲端自選股一鍵體檢】\n"]
+            rows = []
             for sym in wl[:8]:
                 st, _ = _get_stock_cached(sym)
-                if "error" in st:
-                    lines.append(f"• {sym}：暫無資料")
-                    continue
-                lamp = "🟢" if st["strategy_score"] >= 68 else ("🔴" if st["strategy_score"] <= 38 else "🟡")
-                sign = "+" if st["daily_change_pct"] >= 0 else ""
-                lines.append(f"{lamp} {st['symbol']}：{st['close']} ({sign}{st['daily_change_pct']}%)｜{st['strategy_score']}分（{st['stance']}）")
-            lines.append(f"\n🌐 網站多維追蹤表：{SITE_DOMAIN}")
-            _reply_line_messages(reply_token, [{"type": "text", "text": "\n".join(lines)}])
+                if "error" not in st:
+                    rows.append({
+                        "symbol": st["symbol"],
+                        "label": SEO_NAME_MAP.get(st["symbol"], st["symbol"]),
+                        "close": st["close"],
+                        "daily_change_pct": st["daily_change_pct"],
+                        "strategy_score": st["strategy_score"],
+                    })
+            _reply_line_messages(reply_token, [
+                _build_list_flex(
+                    "⭐ 我的自選股體檢",
+                    "點任一檔直接看支撐壓力與提醒",
+                    rows,
+                    "🌐 到網站看完整走勢圖",
+                    SITE_DOMAIN,
+                )
+            ])
             continue
 
-        # 4. 近 30 天跨平台社群輿情（last30days）
-        if user_text.startswith(("輿情", "情報")):
-            topic = user_text[2:].strip() or "AI Agent"
+        # 4. 近期市場熱門話題（去 AI 味＋精準斷行）
+        if user_text.startswith(("輿情", "情報", "話題")):
+            topic = user_text[2:].strip() or "AI"
             intel = gather_last30days_intel(topic, days=30)
             top3 = intel.get("items", [])[:3]
             if not top3:
-                reply_txt = f"近 30 天暫無「{topic}」的高熱度社群情報。"
+                reply_txt = f"最近比較少人在討論「{topic}」，\n可以換個關鍵字試試看喔！"
             else:
-                lines = [f"🔥 近 30 天「{topic}」跨平台真實社群熱議 TOP 3："]
+                lines = [f"💬 最近大家都在聊「{topic}」\n精選 3 則最熱話題：\n"]
                 for i, it in enumerate(top3, start=1):
-                    lines.append(f"{i}. [{it['source']}] {it['title'][:50]}\n   {it['summary']}\n   {it['url']}")
+                    lines.append(f"{i}. {it['title'][:46]}\n👉 {it['url']}")
                 reply_txt = "\n\n".join(lines)
-            _reply_line_messages(reply_token, [{"type": "text", "text": reply_txt}])
+            _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": reply_txt}])
             continue
 
         # 5. 個股查詢（支援中文名與代碼）
@@ -561,13 +763,23 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
         if sym:
             stock, verify = _get_stock_cached(sym)
             if "error" in stock or not verify:
-                _reply_line_messages(reply_token, [{"type": "text", "text": f"查無「{sym}」，請輸入正確台股代碼／名稱（如 2330、台積電、00878）或美股代碼（如 NVDA、輝達）。"}])
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": f"哎呀，找不到「{sym}」這檔股票耶 😅\n可以試試看打「台積電」、「00878」或「NVDA」喔！",
+                }])
             else:
                 _reply_line_messages(reply_token, [_build_stock_flex(stock, verify)])
         else:
             _reply_line_messages(reply_token, [{
                 "type": "text",
-                "text": f"直接輸入股名或代碼（如「台積電」、「00878」、「NVDA」）、或輸入「熱門」、「自選」、「說明」即可體驗！\n🌐 {SITE_DOMAIN}",
+                "quickReply": _quick_reply_bar(),
+                "text": (
+                    "想查哪一檔股票呢？\n"
+                    "直接輸入中文或代碼就好\n"
+                    "例如：台積電、鴻海、00878、NVDA\n\n"
+                    "也可以直接點下面的按鈕 👇"
+                ),
             }])
 
     return {"status": "ok"}
