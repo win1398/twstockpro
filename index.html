@@ -183,6 +183,56 @@
   th { color:var(--muted); font-weight:600; }
   pre { background:#0d1320; padding:12px; border-radius:10px; overflow-x:auto; font-size:13px; color:#cbd5e1; }
   .up { color:var(--up); } .down { color:var(--down); } .warn { color:var(--warn); }
+  /* 手機版專屬原生 App 底部導覽列（桌機隱藏） */
+  .mobile-bottom-nav { display:none; }
+  .ohlc-strip { display:flex; align-items:center; gap:10px; flex-wrap:wrap; background:#0d1320; border:1px solid var(--border); border-radius:10px; padding:7px 12px; margin-bottom:8px; font-size:13px; color:#cbd5e1; }
+  .ohlc-strip .dt { color:var(--muted); font-weight:600; margin-right:2px; }
+  .ohlc-strip strong { font-weight:800; }
+
+  @media (max-width:768px) {
+    .header-inner { padding:10px 14px; }
+    .brand { font-size:17px; }
+    .nav-btn { display:none; }
+    main { padding:12px 12px calc(84px + env(safe-area-inset-bottom)); }
+    .search-bar-wrap { padding:12px; border-radius:14px; margin-bottom:12px; }
+    .search-input { padding:10px 14px; font-size:15px; }
+    .btn-search { padding:10px 16px; font-size:14px; }
+    .quick-row { flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding-bottom:2px; }
+    .quick-row::-webkit-scrollbar { display:none; }
+    .quick-label { display:none; }
+    .chip { flex:0 0 auto; padding:6px 12px; font-size:13px; }
+    .hero-card { padding:14px; border-radius:14px; margin-bottom:12px; }
+    .stock-name { font-size:20px; }
+    .price-num { font-size:32px; }
+    .action-group { width:100%; }
+    .act-btn { flex:1; justify-content:center; padding:10px 12px; font-size:13px; }
+    .range-bar { flex-direction:column; align-items:stretch; gap:6px; margin-bottom:8px; }
+    .range-tabs { flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+    .range-tabs::-webkit-scrollbar { display:none; }
+    .range-btn { flex:0 0 auto; padding:8px 10px; font-size:13px; }
+    .chart-tools { justify-content:space-between; padding-bottom:2px; }
+    canvas { height:245px; }
+    .chart-tooltip { display:none !important; }
+    .ohlc-strip { font-size:12px; gap:8px; padding:6px 10px; }
+    .quote-stats { grid-template-columns:repeat(2, 1fr); gap:8px 14px; font-size:13px; margin-top:12px; padding-top:10px; }
+    .card { padding:14px; border-radius:14px; }
+    .two-col { gap:12px; margin-bottom:12px; }
+    .mobile-bottom-nav {
+      display:flex; position:fixed; left:0; right:0; bottom:0; z-index:50;
+      background:rgba(11,15,25,.96); backdrop-filter:blur(14px);
+      border-top:1px solid var(--border);
+      padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+      justify-content:space-around; align-items:center;
+    }
+    .mb-item {
+      flex:1; background:transparent; border:none; color:var(--muted);
+      display:flex; flex-direction:column; align-items:center; gap:2px;
+      font-size:11px; font-weight:700; padding:4px 0; cursor:pointer; text-decoration:none;
+    }
+    .mb-item .ico { font-size:18px; line-height:1.1; }
+    .mb-item.active { color:var(--blue); }
+    .mb-item.line-mb { color:#4ade80; }
+  }
   footer { text-align:center; color:var(--muted); font-size:12px; margin-top:40px; padding-top:20px; border-top:1px solid var(--border); line-height:1.8; }
 </style>
 </head>
@@ -267,6 +317,9 @@
           </div>
         </div>
 
+        <div id="ohlcStrip" class="ohlc-strip">
+          <span class="dt">點擊或拖拉 K 棒查看開高收低</span>
+        </div>
         <div class="chart-wrap">
           <div id="chartTooltip" class="chart-tooltip"></div>
           <canvas id="priceChart" width="1100" height="310"></canvas>
@@ -377,6 +430,14 @@
   </footer>
 </main>
 
+<!-- 手機版原生 App 底部固定導覽列（單手大拇指秒切） -->
+<nav class="mobile-bottom-nav" aria-label="手機主導覽">
+  <button class="mb-item active" data-tab="stock" onclick="showTab('stock', null, this)"><span class="ico">📈</span><span>看盤</span></button>
+  <button class="mb-item" data-tab="watchlist" onclick="showTab('watchlist', null, this); renderWatchlist();"><span class="ico">⭐</span><span>自選</span></button>
+  <button class="mb-item" data-tab="intel" onclick="showTab('intel', null, this)"><span class="ico">🔥</span><span>輿情</span></button>
+  <a class="mb-item line-mb" href="https://line.me/R/ti/p/@779frwak" target="_blank"><span class="ico">💬</span><span>加LINE</span></a>
+</nav>
+
 <script>
 let currentStock = null;
 let currentRange = '1mo';
@@ -391,11 +452,15 @@ function getWL() {
 }
 function saveWL(arr) { localStorage.setItem(WL_KEY, JSON.stringify([...new Set(arr)])); }
 
-function showTab(name, btn) {
+function showTab(name, btn, mbBtn) {
   document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.mb-item[data-tab]').forEach(b => b.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
   if (btn) btn.classList.add('active');
+  const mb = mbBtn || document.querySelector(`.mb-item[data-tab="${name}"]`);
+  if (mb) mb.classList.add('active');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function quickSearch(sym) {
@@ -648,7 +713,22 @@ function redrawChart() {
     }
   });
 
-  // 點擊／滑鼠懸停 K 棒顯示：開、高、低、收 完整價格黑框
+  // 即時更新圖表上方 OHLC 資訊條（手機手指拖拉時完全不遮擋數字！）
+  const strip = document.getElementById('ohlcStrip');
+  const showPt = (activeIdx !== null && pts[activeIdx]) ? pts[activeIdx] : pts[pts.length - 1];
+  if (strip && showPt) {
+    const so = showPt.open ?? showPt.price, sh = showPt.high ?? showPt.price, sl = showPt.low ?? showPt.price, sc = showPt.close ?? showPt.price;
+    const scCol = sc >= so ? '#f87171' : '#4ade80';
+    strip.innerHTML = `
+      <span class="dt">${showPt.label}</span>
+      <span>開 <strong style="color:#f8fafc;">${so}</strong></span>
+      <span>高 <strong style="color:#f87171;">${sh}</strong></span>
+      <span>低 <strong style="color:#4ade80;">${sl}</strong></span>
+      <span>收 <strong style="color:${scCol};">${sc}</strong></span>
+    `;
+  }
+
+  // 點擊／滑鼠懸停 K 棒顯示：開、高、低、收 完整價格黑框（桌機版）
   const tip = document.getElementById('chartTooltip');
   if (activeIdx !== null && pts[activeIdx]) {
     const hp = pts[activeIdx];
