@@ -320,10 +320,20 @@ def fetch_chart_series(symbol: str, range_key: str = "1d") -> dict:
 
         points = []
         valid_closes = []
-        for ts, c in zip(timestamps, closes_raw):
+        vols_raw = quote.get("volume", [])
+        for idx, ts in enumerate(timestamps):
+            c = closes_raw[idx] if idx < len(closes_raw) else None
             if c is None:
                 continue
             c_val = round(float(c), 2)
+            o_raw = opens_raw[idx] if idx < len(opens_raw) and opens_raw[idx] is not None else c_val
+            h_raw = highs_raw[idx] if idx < len(highs_raw) and highs_raw[idx] is not None else max(c_val, float(o_raw))
+            l_raw = lows_raw[idx] if idx < len(lows_raw) and lows_raw[idx] is not None else min(c_val, float(o_raw))
+            v_raw = int(vols_raw[idx] or 0) if idx < len(vols_raw) else 0
+            o_val = round(float(o_raw), 2)
+            h_val = round(max(float(h_raw), o_val, c_val), 2)
+            l_val = round(min(float(l_raw), o_val, c_val), 2)
+
             valid_closes.append(c_val)
             local_dt = datetime.fromtimestamp(ts + tz_offset, tz=timezone.utc)
             if rk == "1d":
@@ -340,7 +350,18 @@ def fetch_chart_series(symbol: str, range_key: str = "1d") -> dict:
 
             ma5 = round(sum(valid_closes[-5:]) / 5, 2) if len(valid_closes) >= 5 else None
             ma20 = round(sum(valid_closes[-20:]) / 20, 2) if len(valid_closes) >= 20 else None
-            points.append({"label": label, "short_x": short_x, "price": c_val, "ma5": ma5, "ma20": ma20})
+            points.append({
+                "label": label,
+                "short_x": short_x,
+                "price": c_val,
+                "open": o_val,
+                "high": h_val,
+                "low": l_val,
+                "close": c_val,
+                "volume": v_raw,
+                "ma5": ma5,
+                "ma20": ma20,
+            })
 
         if not points:
             return {"symbol": norm, "range": rk, "error": "該時間區間暫無資料"}

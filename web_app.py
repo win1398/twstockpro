@@ -256,7 +256,7 @@ def serve_sitemap():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "5.2.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "5.3.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -428,7 +428,7 @@ def _quick_reply_bar() -> dict:
 
 def _build_stock_flex(stock: dict, verify: dict | None = None, in_watchlist: bool = False) -> dict:
     chg = stock["daily_change_pct"]
-    chg_color = "#4ADE80" if chg >= 0 else "#F87171"
+    chg_color = "#F87171" if chg >= 0 else "#4ADE80"
     chg_arrow = "▲ +" if chg >= 0 else "▼ "
     stance_label, stance_color = _human_stance(stock["strategy_score"])
     disp_name = SEO_NAME_MAP.get(stock["symbol"], stock.get("short_name") or stock["symbol"])
@@ -551,7 +551,7 @@ def _build_list_flex(title: str, subtitle: str, items: list[dict], footer_label:
     for it in items[:8]:
         lamp = "🟢" if it["strategy_score"] >= 68 else ("🔴" if it["strategy_score"] <= 38 else "🟡")
         chg = it["daily_change_pct"]
-        chg_col = "#16A34A" if chg >= 0 else "#DC2626"
+        chg_col = "#DC2626" if chg >= 0 else "#16A34A"
         sign = "+" if chg >= 0 else ""
         label = it.get("label") or SEO_NAME_MAP.get(it["symbol"], it["symbol"])
         row_contents = [
