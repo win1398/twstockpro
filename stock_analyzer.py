@@ -71,6 +71,58 @@ POPULAR_ALIASES = {
 }
 
 
+CHINESE_NAME_MAP = {
+    "^TWII": "台灣加權大盤", "2330.TW": "台積電", "2317.TW": "鴻海", "2454.TW": "聯發科",
+    "2382.TW": "廣達", "3231.TW": "緯創", "2376.TW": "技嘉", "2357.TW": "華碩",
+    "2377.TW": "微星", "3017.TW": "奇鋐", "3661.TW": "世芯-KY", "3443.TW": "創意",
+    "2308.TW": "台達電", "2303.TW": "聯電", "3711.TW": "日月光投控", "3008.TW": "大立光",
+    "3037.TW": "欣興", "2603.TW": "長榮", "2609.TW": "陽明", "2615.TW": "萬海",
+    "2618.TW": "長榮航", "2610.TW": "華航", "2002.TW": "中鋼", "1301.TW": "台塑",
+    "2412.TW": "中華電", "2881.TW": "富邦金", "2882.TW": "國泰金", "2891.TW": "中信金",
+    "2884.TW": "玉山金", "2886.TW": "兆豐金", "2892.TW": "第一金", "2885.TW": "元大金",
+    "2883.TW": "凱基金", "1216.TW": "統一", "2353.TW": "宏碁", "2301.TW": "光寶科",
+    "2327.TW": "國巨", "2379.TW": "瑞昱", "3034.TW": "聯詠", "2345.TW": "智邦",
+    "6669.TW": "緯穎", "2356.TW": "英業達", "2324.TW": "仁寶", "4938.TW": "和碩",
+    "0050.TW": "元大台灣50", "0056.TW": "元大高股息", "00878.TW": "國泰永續高股息",
+    "00919.TW": "群益台灣精選高息", "00929.TW": "復華台灣科技優息", "00940.TW": "元大台灣價值高息",
+    "006208.TW": "富邦台50", "00713.TW": "元大台灣高息低波", "00679B.TWO": "元大美債20年",
+    "NVDA": "輝達", "AAPL": "蘋果", "TSLA": "特斯拉", "MSFT": "微軟",
+    "GOOGL": "谷歌", "GOOG": "谷歌", "AMZN": "亞馬遜", "META": "Meta 臉書",
+    "AMD": "超微", "INTC": "英特爾", "TSM": "台積電 ADR", "AVGO": "博通",
+    "SMCI": "美超微", "NFLX": "網飛", "QCOM": "高通", "ASML": "艾司摩爾",
+    "ARM": "安謀", "MU": "美光", "ORCL": "甲骨文", "PLTR": "帕蘭泰爾",
+    "SPY": "標普500 ETF", "QQQ": "那斯達克100 ETF", "VOO": "先鋒標普500",
+    "BTC-USD": "比特幣", "ETH-USD": "以太幣",
+}
+_ZH_NAME_CACHE: dict[str, str] = {}
+
+
+def get_chinese_name(symbol: str, fallback: str = "") -> str:
+    """取得股票繁體中文名稱：先查內建對照表，未收錄者自動查詢 Yahoo 台灣繁中名稱並快取。"""
+    sym = symbol.upper()
+    if sym in CHINESE_NAME_MAP:
+        return CHINESE_NAME_MAP[sym]
+    if sym in _ZH_NAME_CACHE:
+        return _ZH_NAME_CACHE[sym]
+    try:
+        r = requests.get(
+            "https://query1.finance.yahoo.com/v1/finance/search",
+            params={"q": sym, "lang": "zh-Hant-TW", "region": "TW", "quotesCount": 3},
+            headers=HEADERS,
+            timeout=5,
+        )
+        if r.status_code == 200:
+            for q in r.json().get("quotes", []):
+                if (q.get("symbol") or "").upper() == sym:
+                    zh = q.get("shortname") or q.get("longname")
+                    if zh:
+                        _ZH_NAME_CACHE[sym] = zh
+                        return zh
+    except Exception:
+        pass
+    return fallback or sym
+
+
 def normalize_symbol(raw: str) -> str:
     """智慧辨識台股中文名稱與代碼：支援中文別名與純數字自動補 .TW。"""
     s = (raw or "").strip()
@@ -250,9 +302,12 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
             ),
         }
 
+        raw_name = meta.get("shortName") or meta.get("longName") or symbol.upper()
+        zh_name = get_chinese_name(symbol.upper(), fallback=raw_name)
+
         return {
             "symbol": symbol.upper(),
-            "short_name": meta.get("shortName") or meta.get("longName") or symbol.upper(),
+            "short_name": zh_name,
             "currency": meta.get("currency", "USD"),
             "exchange": meta.get("exchangeName", "N/A"),
             "trade_date": last_trade_date,
