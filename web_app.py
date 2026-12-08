@@ -11,8 +11,10 @@ TWStockPro v2.0 獨立股票查詢系統 + LINE 官方帳號雙向整合伺服�
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import hashlib
 import hmac
+import html
 import json
 import os
 from pathlib import Path
@@ -22,7 +24,7 @@ from urllib.parse import quote
 import requests
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
 from stock_analyzer import (
@@ -129,16 +131,132 @@ class PushLinePayload(BaseModel):
 
 
 # ========================
-# 1. 獨立網頁與合規靜態頁面
+# 1. 獨立網頁、Programmatic SEO 個股專頁、Sitemap / Robots / 靜態圖資
 # ========================
+SEO_STOCK_PAGES = [
+    ("2330.TW", "台積電 (2330)"), ("2317.TW", "鴻海 (2317)"), ("2454.TW", "聯發科 (2454)"),
+    ("2382.TW", "廣達 (2382)"), ("3231.TW", "緯創 (3231)"), ("2308.TW", "台達電 (2308)"),
+    ("2603.TW", "長榮 (2603)"), ("2609.TW", "陽明 (2609)"), ("2881.TW", "富邦金 (2881)"),
+    ("2882.TW", "國泰金 (2882)"), ("2891.TW", "中信金 (2891)"), ("2884.TW", "玉山金 (2884)"),
+    ("2412.TW", "中華電 (2412)"), ("2303.TW", "聯電 (2303)"), ("3008.TW", "大立光 (3008)"),
+    ("3017.TW", "奇鋐 (3017)"), ("2376.TW", "技嘉 (2376)"), ("3661.TW", "世芯-KY (3661)"),
+    ("0050.TW", "元大台灣50 (0050)"), ("0056.TW", "元大高股息 (0056)"),
+    ("00878.TW", "國泰永續高股息 (00878)"), ("00919.TW", "群益台灣精選高息 (00919)"),
+    ("00929.TW", "復華台灣科技優息 (00929)"), ("^TWII", "台灣加權指數大盤"),
+    ("NVDA", "輝達 NVIDIA (NVDA)"), ("AAPL", "蘋果 Apple (AAPL)"), ("TSLA", "特斯拉 Tesla (TSLA)"),
+    ("MSFT", "微軟 Microsoft (MSFT)"), ("GOOGL", "谷歌 Alphabet (GOOGL)"), ("AMZN", "亞馬遜 Amazon (AMZN)"),
+    ("META", "Meta (META)"), ("AMD", "超微 AMD (AMD)"), ("TSM", "台積電 ADR (TSM)"),
+    ("AVGO", "博通 Broadcom (AVGO)"), ("BTC-USD", "比特幣 Bitcoin (BTC)"),
+]
+SEO_NAME_MAP = {sym: name for sym, name in SEO_STOCK_PAGES}
+
+
+def _static_asset_path(filename: str) -> Path:
+    p1 = BASE_DIR / "static" / filename
+    return p1 if p1.exists() else BASE_DIR / filename
+
+
+def _render_seo_html(symbol: str | None = None) -> HTMLResponse:
+    raw_html = _static_asset_path("index.html").read_text(encoding="utf-8")
+    if not symbol:
+        return HTMLResponse(content=raw_html)
+
+    norm = normalize_symbol(symbol)
+    disp = SEO_NAME_MAP.get(norm, norm)
+    page_url = f"{SITE_DOMAIN}/stock/{quote(norm)}"
+    title = f"{disp} 即時股價走勢、AI 多策略診斷與支撐壓力分析｜TWStockPro 股票智能"
+    desc = (
+        f"免費查詢 {disp} 即時股價走勢圖（支援1天至5年互動拖拉）、20日支撐壓力區間、MA5/MA20/MA60均線、"
+        f"RSI、MACD與四大策略視角診斷，並支援 LINE 官方帳號 @779frwak 即時查詢。"
+    )
+    breadcrumb_ld = json.dumps({
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "TWStockPro 股票智能", "item": f"{SITE_DOMAIN}/"},
+            {"@type": "ListItem", "position": 2, "name": "台美股個股診斷", "item": f"{SITE_DOMAIN}/stock/2330.TW"},
+            {"@type": "ListItem", "position": 3, "name": disp, "item": page_url},
+        ],
+    }, ensure_ascii=False)
+
+    out = re.sub(r"<title>.*?</title>", f"<title>{html.escape(title)}</title>", raw_html, count=1, flags=re.S)
+    out = re.sub(
+        r'<meta name="description" content=".*?"\s*/?>',
+        f'<meta name="description" content="{html.escape(desc)}" />',
+        out, count=1, flags=re.S,
+    )
+    out = re.sub(
+        r'<link rel="canonical" href=".*?"\s*/?>',
+        f'<link rel="canonical" href="{page_url}" />',
+        out, count=1, flags=re.S,
+    )
+    out = re.sub(
+        r'<meta property="og:title" content=".*?"\s*/?>',
+        f'<meta property="og:title" content="{html.escape(title)}" />',
+        out, count=1, flags=re.S,
+    )
+    out = re.sub(
+        r'<meta property="og:description" content=".*?"\s*/?>',
+        f'<meta property="og:description" content="{html.escape(desc)}" />',
+        out, count=1, flags=re.S,
+    )
+    out = re.sub(
+        r'<meta property="og:url" content=".*?"\s*/?>',
+        f'<meta property="og:url" content="{page_url}" />',
+        out, count=1, flags=re.S,
+    )
+    inject = f'<script type="application/ld+json">{breadcrumb_ld}</script><script>window.__INIT_SYMBOL__={json.dumps(norm)};</script></head>'
+    out = out.replace("</head>", inject, 1)
+    return HTMLResponse(content=out)
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_home():
-    return FileResponse(BASE_DIR / "index.html")
+    return _render_seo_html(None)
+
+
+@app.get("/stock/{symbol:path}", response_class=HTMLResponse)
+def serve_stock_page(symbol: str):
+    return _render_seo_html(symbol)
+
+
+@app.get("/favicon.png")
+@app.get("/favicon.ico")
+def serve_favicon():
+    return FileResponse(_static_asset_path("favicon.png"), media_type="image/png")
+
+
+@app.get("/og-cover.png")
+def serve_og_cover():
+    return FileResponse(_static_asset_path("og-cover.png"), media_type="image/png")
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def serve_robots():
+    return f"User-agent: *\nAllow: /\n\nSitemap: {SITE_DOMAIN}/sitemap.xml\n"
+
+
+@app.get("/sitemap.xml")
+def serve_sitemap():
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    urls = [
+        (f"{SITE_DOMAIN}/", "1.0", "hourly"),
+        (f"{SITE_DOMAIN}/privacy", "0.3", "monthly"),
+        (f"{SITE_DOMAIN}/terms", "0.3", "monthly"),
+    ]
+    for sym, _ in SEO_STOCK_PAGES:
+        urls.append((f"{SITE_DOMAIN}/stock/{quote(sym)}", "0.9", "daily"))
+    xml_items = "\n".join(
+        f"  <url><loc>{loc}</loc><lastmod>{today}</lastmod><changefreq>{freq}</changefreq><priority>{prio}</priority></url>"
+        for loc, prio, freq in urls
+    )
+    xml = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{xml_items}\n</urlset>\n'
+    return Response(content=xml, media_type="application/xml")
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.1.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "5.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
