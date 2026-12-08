@@ -142,11 +142,38 @@ def normalize_symbol(raw: str) -> str:
     return su
 
 
-def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
-    """抓取指定標的之日線資料並產出多策略決策看板與風險警報。"""
+def _kd_series(highs: list[float], lows: list[float], closes: list[float], period: int = 9) -> tuple[float | None, float | None, str]:
+    if len(closes) < period:
+        return None, None, "資料不足"
+    k, d = 50.0, 50.0
+    prev_k, prev_d = 50.0, 50.0
+    for i in range(period - 1, len(closes)):
+        hh = max(highs[i - period + 1 : i + 1])
+        ll = min(lows[i - period + 1 : i + 1])
+        rsv = 50.0 if hh == ll else ((closes[i] - ll) / (hh - ll)) * 100.0
+        prev_k, prev_d = k, d
+        k = (2.0 / 3.0) * k + (1.0 / 3.0) * rsv
+        d = (2.0 / 3.0) * d + (1.0 / 3.0) * k
+    if prev_k <= prev_d and k > d:
+        status = "黃金交叉"
+    elif prev_k >= prev_d and k < d:
+        status = "死亡交叉"
+    elif k >= 80:
+        status = "高檔鈍化"
+    elif k <= 20:
+        status = "低檔超賣"
+    elif k > d:
+        status = "多方排列"
+    else:
+        status = "空方排列"
+    return round(k, 1), round(d, 1), status
+
+
+def analyze_stock(symbol: str, range_period: str = "1y") -> dict:
+    """抓取指定標的之日線資料並產出多策略決策看板、KD、股息殖利率與風險警報。"""
     symbol = normalize_symbol(symbol)
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-    params = {"interval": "1d", "range": range_period}
+    params = {"interval": "1d", "range": range_period, "events": "div"}
     try:
         resp = requests.get(url, params=params, headers=HEADERS, timeout=12)
         resp.raise_for_status()
@@ -182,6 +209,17 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
         ma20 = _sma(closes, 20)
         ma60 = _sma(closes, 60)
         rsi14 = _rsi(closes, 14)
+        k9, d9, kd_status = _kd_series(highs, lows, closes, 9)
+
+        # 解析近一年現金股利與預估殖利率
+        divs_map = result.get("events", {}).get("dividends", {}) or {}
+        div_list = sorted(divs_map.values(), key=lambda x: x.get("date", 0))
+        annual_div = round(sum(float(x.get("amount", 0)) for x in div_list), 2)
+        div_yield_pct = round((annual_div / last_close) * 100.0, 2) if (annual_div > 0 and last_close > 0) else 0.0
+        last_ex_div = (
+            datetime.fromtimestamp(div_list[-1]["date"], tz=timezone.utc).strftime("%Y/%m/%d")
+            if div_list else None
+        )
 
         ema12 = _ema_series(closes, 12)
         ema26 = _ema_series(closes, 26)
@@ -319,6 +357,12 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
             "ma20": round(ma20, 2) if ma20 else None,
             "ma60": round(ma60, 2) if ma60 else None,
             "rsi14": round(rsi14, 2) if rsi14 else None,
+            "k9": k9,
+            "d9": d9,
+            "kd_status": kd_status,
+            "annual_dividend": annual_div,
+            "dividend_yield_pct": div_yield_pct,
+            "last_ex_div_date": last_ex_div,
             "macd_dif": round(macd_dif, 3),
             "macd_dea": round(macd_dea, 3),
             "macd_hist": round(macd_hist, 3),

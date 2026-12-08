@@ -31,10 +31,12 @@ from stock_analyzer import (
     POPULAR_ALIASES,
     analyze_stock,
     fetch_chart_series,
+    get_chinese_name,
     normalize_symbol,
     push_webhook_notification,
 )
-from intel_last30days import gather_last30days_intel
+from tw_chips import get_tw_institutional_chips
+from stock_news import fetch_stock_news
 from formal_verifier import verify_stock_and_intel
 from auto_ontology import AutoOntologyEngine
 
@@ -256,7 +258,7 @@ def serve_sitemap():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "6.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "7.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -288,7 +290,10 @@ def api_stock(symbol: str = Query("2330", description="台股中文名稱或代�
     stock, verify = _get_stock_cached(symbol)
     if "error" in stock:
         return JSONResponse(status_code=400, content=stock)
-    return {"stock": stock, "verification": verify}
+    chips = get_tw_institutional_chips(stock["symbol"])
+    news_kw = stock.get("short_name") or stock["symbol"]
+    news = fetch_stock_news(news_kw, limit=5)
+    return {"stock": stock, "verification": verify, "chips": chips, "news": news}
 
 
 @app.get("/api/chart")
@@ -313,11 +318,6 @@ def api_chart(
 @app.get("/api/hot")
 def api_hot():
     return {"items": _get_hot_stocks()}
-
-
-@app.get("/api/intel")
-def api_intel(topic: str = Query("AI Agent"), days: int = Query(30, ge=1, le=90)):
-    return gather_last30days_intel(topic, days=days)
 
 
 @app.get("/api/ontology")
@@ -420,8 +420,8 @@ def _quick_reply_bar() -> dict:
             {"type": "action", "action": {"type": "message", "label": "🔥 熱門排行", "text": "熱門"}},
             {"type": "action", "action": {"type": "message", "label": "🇹🇼 台股大盤", "text": "大盤"}},
             {"type": "action", "action": {"type": "message", "label": "⭐ 我的自選", "text": "自選"}},
+            {"type": "action", "action": {"type": "message", "label": "🔔 我的提醒", "text": "我的提醒"}},
             {"type": "action", "action": {"type": "message", "label": "📈 台積電", "text": "台積電"}},
-            {"type": "action", "action": {"type": "message", "label": "💬 市場話題", "text": "輿情 AI"}},
         ]
     }
 
@@ -450,6 +450,45 @@ def _build_stock_flex(stock: dict, verify: dict | None = None, in_watchlist: boo
         if in_watchlist else
         {"type": "button", "style": "secondary", "height": "sm", "action": {"type": "message", "label": "⭐ 加入自選", "text": f"加自選 {stock['symbol']}"}}
     )
+
+    kd_str = f"K {stock.get('k9')} / D {stock.get('d9')}（{stock.get('kd_status')}）" if stock.get("k9") is not None else "-"
+    body_rows = [
+        _kv_row("近期支撐", f"{stock['support_20d']}", "#16A34A"),
+        _kv_row("近期壓力", f"{stock['resistance_20d']}", "#DC2626"),
+        {"type": "separator", "margin": "md"},
+        _kv_row("5日 / 月線 / 季線", f"{stock['ma5'] or '-'} / {stock['ma20'] or '-'} / {stock['ma60'] or '-'}"),
+        _kv_row("KD(9,3,3)", kd_str),
+        _kv_row("RSI 強弱", f"{rsi_val or '-'}（{rsi_tag}）"),
+    ]
+    if stock.get("dividend_yield_pct") and stock["dividend_yield_pct"] > 0:
+        body_rows.append(_kv_row("預估殖利率", f"{stock['dividend_yield_pct']}%（年配 {stock['annual_dividend']}）", "#D97706"))
+
+    chips = get_tw_institutional_chips(stock["symbol"])
+    if chips:
+        f_lot, t_lot = chips["foreign_lots"], chips["trust_lots"]
+        f_txt = f"+{f_lot:,}" if f_lot >= 0 else f"{f_lot:,}"
+        t_txt = f"+{t_lot:,}" if t_lot >= 0 else f"{t_lot:,}"
+        body_rows.append({"type": "separator", "margin": "md"})
+        body_rows.append(_kv_row(f"外資 ({chips['date'][5:]})", f"{f_txt} 張", "#DC2626" if f_lot >= 0 else "#16A34A"))
+        body_rows.append(_kv_row(f"投信 ({chips['date'][5:]})", f"{t_txt} 張", "#DC2626" if t_lot >= 0 else "#16A34A"))
+
+    body_rows.extend([
+        {"type": "separator", "margin": "md"},
+        {
+            "type": "box",
+            "layout": "vertical",
+            "margin": "md",
+            "backgroundColor": "#F8FAFC",
+            "cornerRadius": "8px",
+            "paddingAll": "12px",
+            "contents": [
+                {"type": "text", "text": "💬 盤面小提醒", "size": "xs", "weight": "bold", "color": "#0F172A"},
+                {"type": "text", "text": tip_text, "size": "xs", "color": "#475569", "wrap": True, "margin": "xs"},
+                {"type": "text", "text": f"🔔 傳「提醒 {stock['symbol'].replace('.TW','')} 目標價」可設到價通知", "size": "xxs", "color": "#64748B", "margin": "sm"},
+            ],
+        },
+        {"type": "text", "text": f"資料日期：{stock['trade_date']}｜僅供研究參考", "size": "xxs", "color": "#94A3B8", "margin": "md", "align": "center"},
+    ])
 
     return {
         "type": "flex",
@@ -489,29 +528,7 @@ def _build_stock_flex(stock: dict, verify: dict | None = None, in_watchlist: boo
                 "layout": "vertical",
                 "spacing": "sm",
                 "paddingAll": "18px",
-                "contents": [
-                    _kv_row("近期支撐", f"{stock['support_20d']}", "#16A34A"),
-                    _kv_row("近期壓力", f"{stock['resistance_20d']}", "#DC2626"),
-                    {"type": "separator", "margin": "md"},
-                    _kv_row("5日均線", f"{stock['ma5'] or '-'}"),
-                    _kv_row("20日均線（月線）", f"{stock['ma20'] or '-'}"),
-                    _kv_row("60日均線（季線）", f"{stock['ma60'] or '-'}"),
-                    _kv_row("RSI 強弱", f"{rsi_val or '-'}（{rsi_tag}）"),
-                    {"type": "separator", "margin": "md"},
-                    {
-                        "type": "box",
-                        "layout": "vertical",
-                        "margin": "md",
-                        "backgroundColor": "#F8FAFC",
-                        "cornerRadius": "8px",
-                        "paddingAll": "12px",
-                        "contents": [
-                            {"type": "text", "text": "💬 盤面小提醒", "size": "xs", "weight": "bold", "color": "#0F172A"},
-                            {"type": "text", "text": tip_text, "size": "xs", "color": "#475569", "wrap": True, "margin": "xs"},
-                        ],
-                    },
-                    {"type": "text", "text": f"資料日期：{stock['trade_date']}｜僅供研究參考", "size": "xxs", "color": "#94A3B8", "margin": "md", "align": "center"},
-                ],
+                "contents": body_rows,
             },
             "footer": {
                 "type": "box",
@@ -651,14 +668,16 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
                 "text": (
                     "哈囉！歡迎來到 TWStockPro 👋\n"
                     "這裡幫你快速看台美股重點：\n\n"
-                    "🔍 查個股\n"
+                    "🔍 查個股（含三大法人＋KD）\n"
                     "直接打股名或代碼就好\n"
                     "例如：台積電、00878、NVDA\n\n"
-                    "🔥 看熱門\n"
-                    "輸入「熱門」看大家在盯哪些股\n\n"
+                    "🔔 設到價提醒（盤中自動通知）\n"
+                    "例如：提醒 台積電 2100\n"
+                    "輸入「我的提醒」可管理提醒\n\n"
+                    "📰 看個股新聞\n"
+                    "例如：新聞 台積電\n\n"
                     "⭐ 管自選\n"
-                    "輸入「自選」一次體檢你的持股\n\n"
-                    "點下面快捷按鈕馬上試試看 👇"
+                    "輸入「自選」一次體檢持股 👇"
                 ),
             }])
             continue
@@ -755,17 +774,111 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
             ])
             continue
 
-        # 4. 近期市場熱門話題（去 AI 味＋精準斷行）
-        if user_text.startswith(("輿情", "情報", "話題")):
-            topic = user_text[2:].strip() or "AI"
-            intel = gather_last30days_intel(topic, days=30)
-            top3 = intel.get("items", [])[:3]
-            if not top3:
-                reply_txt = f"最近比較少人在討論「{topic}」，\n可以換個關鍵字試試看喔！"
+        # 4. 個人到價提醒（提醒 2330 2100 / 我的提醒 / 取消提醒 ID）
+        if user_text in {"我的提醒", "提醒清單", "到價提醒"}:
+            als = ontology_engine.get_user_alerts(user_id)
+            if not als:
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": (
+                        "你目前還沒有設定到價提醒喔！\n\n"
+                        "想盯哪一檔，直接這樣打：\n"
+                        "👉 提醒 台積電 2100\n"
+                        "👉 提醒 00878 23\n\n"
+                        "一到價系統就會主動叮咚通知你！"
+                    ),
+                }])
+                continue
+            al_rows = []
+            for a in als[:8]:
+                zh = get_chinese_name(a["symbol"], fallback=a["symbol"])
+                d_txt = "漲破" if a["direction"] == "above" else "跌破"
+                al_rows.append({
+                    "type": "box",
+                    "layout": "horizontal",
+                    "paddingTop": "8px",
+                    "paddingBottom": "8px",
+                    "contents": [
+                        {"type": "text", "text": f"🔔 {zh}", "size": "sm", "weight": "bold", "color": "#0F172A", "flex": 4},
+                        {"type": "text", "text": f"{d_txt} {a['target_price']}", "size": "sm", "weight": "bold", "color": "#2563EB", "align": "end", "flex": 4},
+                        {"type": "text", "text": "✕", "size": "sm", "weight": "bold", "color": "#94A3B8", "align": "end", "flex": 1, "action": {"type": "message", "label": "取消", "text": f"取消提醒 {a['id']}"}},
+                    ],
+                })
+                al_rows.append({"type": "separator", "color": "#F1F5F9"})
+            if al_rows:
+                al_rows.pop()
+            _reply_line_messages(reply_token, [{
+                "type": "flex",
+                "altText": "🔔 我的到價提醒清單",
+                "quickReply": _quick_reply_bar(),
+                "contents": {
+                    "type": "bubble",
+                    "header": {"type": "box", "layout": "vertical", "backgroundColor": "#0F172A", "paddingAll": "16px", "contents": [
+                        {"type": "text", "text": "🔔 我的到價提醒", "color": "#FFFFFF", "size": "md", "weight": "bold"},
+                        {"type": "text", "text": "盤中每5分鐘自動巡檢｜點 ✕ 取消", "color": "#94A3B8", "size": "xs", "margin": "xs"},
+                    ]},
+                    "body": {"type": "box", "layout": "vertical", "paddingAll": "14px", "contents": al_rows},
+                },
+            }])
+            continue
+
+        if user_text.startswith("取消提醒"):
+            m_id = re.search(r"(\d+)", user_text)
+            if m_id and ontology_engine.delete_alert(user_id, int(m_id.group(1))):
+                _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": "👌 已幫你取消這筆到價提醒囉！"}])
             else:
-                lines = [f"💬 最近大家都在聊「{topic}」\n精選 3 則最熱話題：\n"]
-                for i, it in enumerate(top3, start=1):
-                    lines.append(f"{i}. {it['title'][:46]}\n👉 {it['url']}")
+                _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": "找不到這筆提醒，點「🔔 我的提醒」查看目前清單。"}])
+            continue
+
+        if user_text.startswith("提醒"):
+            parts = user_text[2:].strip().split()
+            if len(parts) < 2:
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": "格式像這樣喔：\n👉 提醒 台積電 2100\n👉 提醒 00878 23",
+                }])
+                continue
+            try:
+                target_val = float(parts[-1])
+                sym_raw = "".join(parts[:-1])
+                st, _ = _get_stock_cached(sym_raw)
+                if "error" in st:
+                    _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": f"找不到「{sym_raw}」，請確認股名或代碼喔！"}])
+                    continue
+                cur_p = float(st["close"])
+                direction = "above" if target_val >= cur_p else "below"
+                dir_txt = "漲破" if direction == "above" else "跌破"
+                ontology_engine.add_alert(user_id, st["symbol"], target_val, direction)
+                zh = st.get("short_name") or st["symbol"]
+                _reply_line_messages(reply_token, [{
+                    "type": "text",
+                    "quickReply": _quick_reply_bar(),
+                    "text": (
+                        f"🔔 設定成功！\n\n"
+                        f"標的：{zh}（{st['symbol']}）\n"
+                        f"目前價：{cur_p}\n"
+                        f"觸發條件：{dir_txt} {target_val}\n\n"
+                        "盤中一到價我就馬上通知你！"
+                    ),
+                }])
+            except Exception:
+                _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": "價格格式不正確喔！請輸入例如：提醒 2330 2100"}])
+            continue
+
+        # 5. 個股最新中文財經新聞
+        if user_text.startswith("新聞"):
+            kw = user_text[2:].strip() or "台股"
+            norm_kw = normalize_symbol(kw)
+            zh_kw = get_chinese_name(norm_kw, fallback=kw)
+            news_items = fetch_stock_news(zh_kw, limit=5)
+            if not news_items:
+                reply_txt = f"暫時沒有「{zh_kw}」的新新聞，晚點再查查看喔！"
+            else:
+                lines = [f"📰 {zh_kw} 最新重點新聞：\n"]
+                for i, n in enumerate(news_items, start=1):
+                    lines.append(f"{i}. {n['title'][:44]}\n   ({n['source']} {n['published']})\n   {n['url']}")
                 reply_txt = "\n\n".join(lines)
             _reply_line_messages(reply_token, [{"type": "text", "quickReply": _quick_reply_bar(), "text": reply_txt}])
             continue

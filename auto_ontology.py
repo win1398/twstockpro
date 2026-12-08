@@ -77,8 +77,54 @@ class AutoOntologyEngine:
                     added_at TEXT NOT NULL,
                     UNIQUE(user_id, symbol)
                 );
+
+                CREATE TABLE IF NOT EXISTS user_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    target_price REAL NOT NULL,
+                    direction TEXT NOT NULL,
+                    triggered INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+
+    def add_alert(self, user_id: str, symbol: str, target_price: float, direction: str) -> int:
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO user_alerts (user_id, symbol, target_price, direction, triggered, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                (user_id, symbol.upper(), float(target_price), direction, now_iso),
+            )
+            return int(cur.lastrowid)
+
+    def get_user_alerts(self, user_id: str) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, symbol, target_price, direction, created_at FROM user_alerts WHERE user_id = ? AND triggered = 0 ORDER BY id DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_active_alerts(self) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, user_id, symbol, target_price, direction FROM user_alerts WHERE triggered = 0"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_alert(self, user_id: str, alert_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM user_alerts WHERE id = ? AND user_id = ?",
+                (int(alert_id), user_id),
+            )
+            return cur.rowcount > 0
+
+    def mark_alert_triggered(self, alert_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE user_alerts SET triggered = 1 WHERE id = ?", (int(alert_id),))
 
     def add_watchlist(self, user_id: str, symbol: str) -> list[str]:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")

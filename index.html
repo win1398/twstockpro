@@ -246,7 +246,7 @@
     <div class="nav-group">
       <button class="nav-btn active" onclick="showTab('stock', this)">看盤診斷</button>
       <button class="nav-btn" onclick="showTab('watchlist', this); renderWatchlist();">⭐ 我的自選</button>
-      <button class="nav-btn" onclick="showTab('intel', this)">🔥 市場輿情</button>
+      <button class="nav-btn" onclick="showTab('dividend', this); calcDividend();">💸 存股計算</button>
       <a class="line-cta" href="https://line.me/R/ti/p/@779frwak" target="_blank">💬 免費加 LINE 查股</a>
     </div>
   </div>
@@ -352,6 +352,20 @@
         </div>
       </div>
 
+      <!-- 3.5 三大法人籌碼（台股顯示）＋個股即時新聞 -->
+      <div id="chipsCard" class="card" style="margin-bottom:16px;display:none;">
+        <div class="card-h">
+          <span>💰 三大法人買賣超籌碼（台股證交所最新資料）</span>
+          <span id="chipsDate" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+        <div id="chipsGrid" class="hot-grid"></div>
+      </div>
+
+      <div id="newsCard" class="card" style="margin-bottom:16px;display:none;">
+        <div class="card-h"><span>📰 近期重點新聞（今天發生什麼事？）</span></div>
+        <ul id="newsList" class="sig-list"></ul>
+      </div>
+
       <!-- 4. 四大投資視角 -->
       <div class="card" style="margin-bottom:16px;">
         <div class="card-h"><span>🧠 四大策略視角深度解讀</span></div>
@@ -383,15 +397,26 @@
     <div class="card" style="overflow-x:auto;"><table id="watchlistTable"></table></div>
   </section>
 
-  <!-- 分頁 3：近 30 天跨平台市場輿情 -->
-  <section id="tab-intel" class="section">
+  <!-- 分頁 3：存股每月加薪計算機 -->
+  <section id="tab-dividend" class="section">
     <div class="search-bar-wrap">
-      <div class="search-row">
-        <input id="intelInput" class="search-input" type="text" placeholder="搜尋國際社群與預測市場近 30 天真實討論（例如：NVIDIA、TSMC、AI Agent）..." value="NVIDIA" onkeydown="if(event.key==='Enter') queryIntel()" />
-        <button id="intelBtn" class="btn-search" onclick="queryIntel()">搜尋近 30 天輿情</button>
+      <div style="font-size:16px;font-weight:800;margin-bottom:10px;">💸 存股每月加薪計算機（高股息 ETF／存股族必用）</div>
+      <div class="search-row" style="flex-wrap:wrap;">
+        <input id="divSym" class="search-input" type="text" placeholder="輸入標的（如 00878、00919、0056、2881）" value="00878" />
+        <input id="divLots" class="search-input" type="number" min="1" max="10000" value="10" style="max-width:140px;" placeholder="持有張數" />
+        <button id="divBtn" class="btn-search" onclick="calcDividend()">試算每月加薪</button>
+      </div>
+      <div class="quick-row">
+        <span class="quick-label">熱門存股：</span>
+        <button class="chip" onclick="document.getElementById('divSym').value='00878'; calcDividend()">00878 國泰高股息</button>
+        <button class="chip" onclick="document.getElementById('divSym').value='00919'; calcDividend()">00919 群益高息</button>
+        <button class="chip" onclick="document.getElementById('divSym').value='0056'; calcDividend()">0056 元大高股息</button>
+        <button class="chip" onclick="document.getElementById('divSym').value='0050'; calcDividend()">0050 台灣50</button>
+        <button class="chip" onclick="document.getElementById('divSym').value='2881'; calcDividend()">2881 富邦金</button>
+        <button class="chip" onclick="document.getElementById('divSym').value='2330'; calcDividend()">2330 台積電</button>
       </div>
     </div>
-    <div class="card" style="overflow-x:auto;"><table id="intelTable"><tr><td style="color:var(--muted);">輸入關鍵字並點擊搜尋，即時掌握全球市場與社群近 30 天熱門討論風向。</td></tr></table></div>
+    <div id="divResult" class="card"><p style="color:var(--muted);margin:0;">輸入想存的股票與張數，幫你算出一年領多少股息、平均每月幫自己加薪多少元！</p></div>
   </section>
 
   <!-- 底部 SEO 熱門獨立專頁索引與常見問題（強化 Google 內部連結權重） -->
@@ -434,7 +459,7 @@
 <nav class="mobile-bottom-nav" aria-label="手機主導覽">
   <button class="mb-item active" data-tab="stock" onclick="showTab('stock', null, this)"><span class="ico">📈</span><span>看盤</span></button>
   <button class="mb-item" data-tab="watchlist" onclick="showTab('watchlist', null, this); renderWatchlist();"><span class="ico">⭐</span><span>自選</span></button>
-  <button class="mb-item" data-tab="intel" onclick="showTab('intel', null, this)"><span class="ico">🔥</span><span>輿情</span></button>
+  <button class="mb-item" data-tab="dividend" onclick="showTab('dividend', null, this); calcDividend();"><span class="ico">💸</span><span>存股</span></button>
   <a class="mb-item line-mb" href="https://line.me/R/ti/p/@779frwak" target="_blank"><span class="ico">💬</span><span>加LINE</span></a>
 </nav>
 
@@ -534,12 +559,43 @@ async function queryStock() {
     document.getElementById('gPosText').textContent = `目前位階 ${pctPos.toFixed(0)}%`;
     document.getElementById('rrBadge').textContent = `風險報酬比 (R/R)：${s.rr_ratio ?? '-'}`;
 
+    const kdText = s.k9 != null ? `K ${s.k9} / D ${s.d9} (${s.kd_status})` : '-';
+    const divText = s.dividend_yield_pct > 0 ? `${s.dividend_yield_pct}% (年配 ${s.annual_dividend})` : '無近一年配息';
     document.getElementById('rMetrics').innerHTML = `
       <div class="kv-box"><div class="k">均線 MA5 / MA20 / MA60</div><div class="v">${s.ma5 ?? '-'} / ${s.ma20 ?? '-'} / ${s.ma60 ?? '-'}</div></div>
-      <div class="kv-box"><div class="k">RSI(14) 強弱指標</div><div class="v">${s.rsi14 ?? '-'}</div></div>
-      <div class="kv-box"><div class="k">布林通道（下軌 ~ 上軌）</div><div class="v">${s.boll_lower} ~ ${s.boll_upper}</div></div>
-      <div class="kv-box"><div class="k">MACD 動能柱狀</div><div class="v">${s.macd_hist}</div></div>
+      <div class="kv-box"><div class="k">KD(9,3,3) 指標</div><div class="v">${kdText}</div></div>
+      <div class="kv-box"><div class="k">預估現金殖利率</div><div class="v" style="color:var(--warn);">${divText}</div></div>
+      <div class="kv-box"><div class="k">RSI(14) / MACD 柱狀</div><div class="v">${s.rsi14 ?? '-'} / ${s.macd_hist}</div></div>
     `;
+
+    // 三大法人買賣超籌碼（台股顯示）
+    const chipsCard = document.getElementById('chipsCard');
+    if (data.chips) {
+      const c = data.chips;
+      chipsCard.style.display = 'block';
+      document.getElementById('chipsDate').textContent = `資料日 ${c.date}（單位：張）`;
+      const fmtLot = v => `<div class="${v >= 0 ? 'up' : 'down'}" style="font-size:18px;font-weight:800;margin-top:4px;">${v >= 0 ? '+' : ''}${Number(v).toLocaleString()} 張</div>`;
+      document.getElementById('chipsGrid').innerHTML = `
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">外資買賣超</div>${fmtLot(c.foreign_lots)}</div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">投信買賣超</div>${fmtLot(c.trust_lots)}</div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">自營商買賣超</div>${fmtLot(c.dealer_lots)}</div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">三大法人合計</div>${fmtLot(c.total_lots)}</div>
+      `;
+    } else {
+      chipsCard.style.display = 'none';
+    }
+
+    // 個股近期重點財經新聞
+    const newsCard = document.getElementById('newsCard');
+    const newsArr = data.news || [];
+    if (newsArr.length) {
+      newsCard.style.display = 'block';
+      document.getElementById('newsList').innerHTML = newsArr.map(n =>
+        `<li class="sig-item"><a href="${n.url}" target="_blank" style="color:#f8fafc;font-weight:700;">${n.title}</a><div style="font-size:12px;color:var(--muted);margin-top:3px;">${n.source} · ${n.published}</div></li>`
+      ).join('');
+    } else {
+      newsCard.style.display = 'none';
+    }
 
     const sigHtml = [
       ...(s.signals || []).map(x => `<li class="sig-item">✅ ${x}</li>`),
@@ -621,12 +677,15 @@ function redrawChart() {
   if (chartState.range === '1d' && chartState.prev_close) vals.push(chartState.prev_close);
 
   const minV = Math.min(...vals) * 0.992, maxV = Math.max(...vals) * 1.008;
-  const padL = 64, padR = chartState.range === '1d' ? 76 : 18, padT = 22, padB = 32;
+  const padL = 64, padR = chartState.range === '1d' ? 76 : 18, padT = 18, padB = 28;
   const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const totalPlotH = H - padT - padB;
+  const priceH = Math.round(totalPlotH * 0.74);
+  const volTop = padT + priceH + 10;
+  const volH = Math.max(24, totalPlotH - priceH - 10);
   const stepX = plotW / Math.max(1, pts.length);
   const xAt = i => padL + stepX * (i + 0.5);
-  const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * plotH;
+  const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * priceH;
 
   // 銳利水平格線與 Y 軸價格刻度
   ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
@@ -639,6 +698,12 @@ function redrawChart() {
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
     ctx.fillText(val >= 1000 ? val.toFixed(0) : val.toFixed(2), 6, y + 4);
   }
+
+  // 成交量區塊分隔線與標籤
+  ctx.beginPath(); ctx.moveTo(padL, volTop - 4.5); ctx.lineTo(W - padR, volTop - 4.5); ctx.stroke();
+  ctx.fillStyle = '#64748b';
+  ctx.font = '600 11px "Segoe UI","Microsoft JhengHei",sans-serif';
+  ctx.fillText('成交量', 6, volTop + 12);
 
   // 上次收盤價基準虛線（1天模式顯示）
   if (chartState.range === '1d' && chartState.prev_close) {
@@ -656,12 +721,13 @@ function redrawChart() {
   if (activeIdx !== null && pts[activeIdx]) {
     const hx = Math.round(xAt(activeIdx)) + 0.5;
     ctx.fillStyle = 'rgba(148, 163, 184, 0.09)';
-    ctx.fillRect(Math.round(hx - stepX * 0.45), padT, Math.max(4, Math.round(stepX * 0.9)), plotH);
+    ctx.fillRect(Math.round(hx - stepX * 0.45), padT, Math.max(4, Math.round(stepX * 0.9)), totalPlotH);
     ctx.save(); ctx.setLineDash([3, 3]); ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke(); ctx.restore();
   }
 
-  // 高清銳利 K 棒（台灣慣例：紅漲 #ef4444 / 綠跌 #22c55e）
+  // 高清銳利 K 棒 + 下方對應成交量紅綠柱（台灣慣例：紅漲 #ef4444 / 綠跌 #22c55e）
+  const maxVol = Math.max(1, ...pts.map(p => p.volume || 0));
   const bodyW = Math.max(3, Math.min(20, Math.floor(stepX * 0.64)));
   const wickW = bodyW >= 10 ? 2 : 1.5;
   pts.forEach((p, i) => {
@@ -672,19 +738,20 @@ function redrawChart() {
     const yH = Math.round(yAt(h)), yL = Math.round(yAt(l));
     const yO = Math.round(yAt(o)), yC = Math.round(yAt(c));
 
-    // 上下影線
     ctx.strokeStyle = col;
     ctx.lineWidth = wickW;
-    ctx.beginPath();
-    ctx.moveTo(x, yH);
-    ctx.lineTo(x, yL);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, yH); ctx.lineTo(x, yL); ctx.stroke();
 
-    // K 棒實體（整數像素對齊無模糊）
     const topY = Math.min(yO, yC);
     const barH = Math.max(2, Math.abs(yC - yO));
     ctx.fillStyle = col;
     ctx.fillRect(Math.round(xAt(i) - bodyW / 2), topY, bodyW, barH);
+
+    // 下方成交量柱狀圖
+    const v = p.volume || 0;
+    const vh = Math.max(1, Math.round((v / maxVol) * (volH - 2)));
+    ctx.fillStyle = isUpBar ? 'rgba(239, 68, 68, 0.55)' : 'rgba(34, 197, 94, 0.55)';
+    ctx.fillRect(Math.round(xAt(i) - bodyW / 2), volTop + volH - vh, bodyW, vh);
   });
 
   // 平滑抗鋸齒 MA5 / MA20 均線
@@ -719,12 +786,14 @@ function redrawChart() {
   if (strip && showPt) {
     const so = showPt.open ?? showPt.price, sh = showPt.high ?? showPt.price, sl = showPt.low ?? showPt.price, sc = showPt.close ?? showPt.price;
     const scCol = sc >= so ? '#f87171' : '#4ade80';
+    const sv = showPt.volume ? Math.round(showPt.volume / 1000).toLocaleString() + '張' : '-';
     strip.innerHTML = `
       <span class="dt">${showPt.label}</span>
       <span>開 <strong style="color:#f8fafc;">${so}</strong></span>
       <span>高 <strong style="color:#f87171;">${sh}</strong></span>
       <span>低 <strong style="color:#4ade80;">${sl}</strong></span>
       <span>收 <strong style="color:${scCol};">${sc}</strong></span>
+      <span>量 <strong style="color:#94a3b8;">${sv}</strong></span>
     `;
   }
 
@@ -822,20 +891,39 @@ async function renderWatchlist() {
     }).join('') || '<tr><td colspan="7">目前無自選股</td></tr>'}</tbody>`;
 }
 
-async function queryIntel() {
-  const topic = document.getElementById('intelInput').value.trim() || 'NVIDIA';
-  const btn = document.getElementById('intelBtn');
-  btn.disabled = true;
-  document.getElementById('intelTable').innerHTML = '<tr><td>⏳ 正在並行掃描跨平台近 30 天社群情報...</td></tr>';
+async function calcDividend() {
+  const sym = document.getElementById('divSym').value.trim() || '00878';
+  const lots = Math.max(1, parseInt(document.getElementById('divLots').value || '10', 10));
+  const out = document.getElementById('divResult');
+  out.innerHTML = '⏳ 正在抓最新股價與近一年配息紀錄試算...';
   try {
-    const resp = await fetch(`/api/intel?topic=${encodeURIComponent(topic)}&days=30`);
-    const data = await resp.json();
-    const rows = (data.items || []).map(i => `<tr>
-      <td>${i.source}</td><td><strong>${i.signal_score}</strong></td><td>${i.created_at}</td>
-      <td><a href="${i.url}" target="_blank">${i.title}</a><div style="font-size:12px;color:var(--muted);">${i.summary}</div></td>
-    </tr>`).join('');
-    document.getElementById('intelTable').innerHTML = `<thead><tr><th>平台</th><th>熱度</th><th>日期</th><th>討論與連結</th></tr></thead><tbody>${rows || '<tr><td colspan="4">查無資料</td></tr>'}</tbody>`;
-  } finally { btn.disabled = false; }
+    const resp = await fetch(`/api/stock?symbol=${encodeURIComponent(sym)}`);
+    const d = await resp.json();
+    if (!resp.ok || !d.stock) { out.innerHTML = '<span class="down">❌ 找不到該標的，請確認代碼。</span>'; return; }
+    const s = d.stock;
+    const shares = s.currency === 'TWD' ? lots * 1000 : lots;
+    const unitLabel = s.currency === 'TWD' ? `${lots} 張（${shares.toLocaleString()} 股）` : `${lots} 股`;
+    const cost = Math.round(s.close * shares);
+    const annualIncome = Math.round((s.annual_dividend || 0) * shares);
+    const monthlyIncome = Math.round(annualIncome / 12);
+    const shareTxt = `💸 我用 TWStockPro 試算存 ${s.short_name}(${s.symbol}) ${unitLabel}：預估殖利率 ${s.dividend_yield_pct}%，一年領息約 ${annualIncome.toLocaleString()} ${s.currency}（平均每月加薪 ${monthlyIncome.toLocaleString()}）！來試算你的存股加薪 👉 https://twstockpro.com/stock/${s.symbol}`;
+
+    out.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+        <div><strong style="font-size:20px;">${s.short_name}</strong> <span style="color:var(--muted);">${s.symbol}｜現價 ${s.close} ${s.currency}</span></div>
+        <button class="act-btn share" onclick="window.open('https://line.me/R/msg/text/?'+encodeURIComponent(${JSON.stringify(shareTxt)}),'_blank')">📤 分享我的加薪成果</button>
+      </div>
+      <div class="hot-grid">
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">平均每月幫自己加薪</div><div style="font-size:24px;font-weight:800;color:#fbbf24;margin-top:4px;">+${monthlyIncome.toLocaleString()} <span style="font-size:12px;">${s.currency}</span></div></div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">預估一年總領股息</div><div style="font-size:22px;font-weight:800;color:#f87171;margin-top:4px;">${annualIncome.toLocaleString()} <span style="font-size:12px;">${s.currency}</span></div></div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">近一年現金殖利率</div><div style="font-size:22px;font-weight:800;color:#60a5fa;margin-top:4px;">${s.dividend_yield_pct || 0}%</div></div>
+        <div class="hot-item"><div style="font-size:12px;color:var(--muted);">總投入試算成本</div><div style="font-size:18px;font-weight:800;margin-top:6px;">${cost.toLocaleString()} ${s.currency}</div></div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:12px;">近一年累計每股配息：${s.annual_dividend || 0} ${s.currency}｜最近一次除息日：${s.last_ex_div_date || '無紀錄'}｜※ 歷史配息不代表未來收益。</div>
+    `;
+  } catch (err) {
+    out.innerHTML = `<span class="down">❌ 試算失敗：${err.message}</span>`;
+  }
 }
 
 loadHotStrip();
