@@ -47,7 +47,17 @@
   .strat-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-top:10px; }
   .strat-box { background:#0b1326; border:1px solid var(--border); border-radius:10px; padding:12px; font-size:13px; line-height:1.65; }
   .strat-box h5 { margin:0 0 6px; color:var(--accent); font-size:14px; }
-  canvas { width:100%; height:260px; display:block; background:#081020; border-radius:10px; border:1px solid var(--border); }
+  canvas { width:100%; height:300px; display:block; background:#0b1220; border-radius:10px; border:1px solid var(--border); touch-action:none; cursor:crosshair; }
+  .range-bar { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:8px; margin-bottom:12px; align-items:center; }
+  .range-btn { background:transparent; border:none; border-bottom:3px solid transparent; color:var(--muted); padding:6px 12px; font-size:14px; font-weight:700; cursor:pointer; transition:.15s; }
+  .range-btn:hover { color:#fff; }
+  .range-btn.active { color:#60a5fa; border-bottom-color:#60a5fa; }
+  .chart-wrap { position:relative; }
+  .chart-tooltip { position:absolute; pointer-events:none; display:none; background:#1e293b; border:1px solid #475569; color:#f8fafc; padding:6px 12px; border-radius:8px; font-size:13px; font-weight:700; box-shadow:0 8px 20px rgba(0,0,0,.5); white-space:nowrap; z-index:10; }
+  .quote-stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px 20px; margin-top:14px; padding-top:12px; border-top:1px solid var(--border); font-size:13px; }
+  .q-row { display:flex; justify-content:space-between; }
+  .q-row span:first-child { color:var(--muted); }
+  .q-row span:last-child { font-weight:700; color:#f1f5f9; }
   .section { display:none; } .section.active { display:block; }
   table { width:100%; border-collapse:collapse; font-size:14px; }
   th, td { text-align:left; padding:10px; border-bottom:1px solid var(--border); }
@@ -131,14 +141,32 @@
       </div>
 
       <div class="card" style="margin-bottom:16px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-          <h4 style="margin:0;">近 60 交易日收盤走勢與均線（白線：收盤｜藍線：MA5｜橘線：MA20）</h4>
-          <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h4 style="margin:0;">互動走勢圖（滑鼠移動／手指按住可左右拖拉查價）</h4>
+            <span id="chartPeriodBadge" class="badge badge-up"></span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="font-size:12px;color:var(--muted);cursor:pointer;"><input type="checkbox" id="toggleMA" checked onchange="redrawChart()" /> 疊加 MA5/MA20</label>
             <span id="rVerifyBadge" class="badge badge-up"></span>
             <button id="pushLineBtn" class="tab-btn" onclick="pushCurrentToLine()">📢 廣播到 LINE 群發</button>
           </div>
         </div>
-        <canvas id="priceChart" width="1100" height="260"></canvas>
+        <div class="range-bar" id="rangeBar">
+          <button class="range-btn active" onclick="loadChartRange('1d', this)">1 天</button>
+          <button class="range-btn" onclick="loadChartRange('5d', this)">5 天</button>
+          <button class="range-btn" onclick="loadChartRange('1mo', this)">1 個月</button>
+          <button class="range-btn" onclick="loadChartRange('6mo', this)">6 個月</button>
+          <button class="range-btn" onclick="loadChartRange('ytd', this)">本年迄今</button>
+          <button class="range-btn" onclick="loadChartRange('1y', this)">1 年</button>
+          <button class="range-btn" onclick="loadChartRange('5y', this)">5 年</button>
+          <button class="range-btn" onclick="loadChartRange('max', this)">最久</button>
+        </div>
+        <div class="chart-wrap">
+          <div id="chartTooltip" class="chart-tooltip"></div>
+          <canvas id="priceChart" width="1100" height="300"></canvas>
+        </div>
+        <div id="quoteStats" class="quote-stats"></div>
       </div>
     </div>
   </section>
@@ -188,6 +216,9 @@
 
 <script>
 let currentStock = null;
+let currentRange = '1d';
+let chartState = null;
+let hoverIdx = null;
 const WL_KEY = 'twstockpro_watchlist_v1';
 
 function getWL() {
@@ -282,7 +313,8 @@ async function queryStock() {
     vb.textContent = `🛡️ Formal Math 驗真：${v.passed_checks}/${v.total_checks} 通過`;
     vb.className = 'badge ' + (v.all_passed ? 'badge-up' : 'badge-down');
 
-    drawChart(s.history || []);
+    const activeBtn = document.querySelector('#rangeBar .range-btn.active');
+    loadChartRange(currentRange, activeBtn);
   } catch (err) {
     status.innerHTML = `<span class="down">❌ 網路錯誤：${err.message}</span>`;
   } finally {
@@ -339,40 +371,187 @@ function removeWL(sym) {
   renderWatchlist();
 }
 
-function drawChart(hist) {
+async function loadChartRange(rk, btn) {
+  currentRange = rk || '1d';
+  if (btn) {
+    document.querySelectorAll('#rangeBar .range-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  if (!currentStock) return;
+  const badge = document.getElementById('chartPeriodBadge');
+  badge.textContent = '⏳ 載入區間走勢...';
+  try {
+    const resp = await fetch(`/api/chart?symbol=${encodeURIComponent(currentStock.symbol)}&range=${encodeURIComponent(currentRange)}`);
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      badge.textContent = data.error || '暫無區間資料';
+      return;
+    }
+    chartState = data;
+    hoverIdx = null;
+    const isUp = data.period_diff >= 0;
+    badge.className = 'badge ' + (isUp ? 'badge-up' : 'badge-down');
+    badge.textContent = `${isUp ? '▲ +' : '▼ '}${data.period_diff} (${isUp ? '+' : ''}${data.period_diff_pct}%)`;
+
+    document.getElementById('quoteStats').innerHTML = `
+      <div class="q-row"><span>開盤</span><span>${data.open ?? '-'}</span></div>
+      <div class="q-row"><span>最高</span><span>${data.high ?? '-'}</span></div>
+      <div class="q-row"><span>最低</span><span>${data.low ?? '-'}</span></div>
+      <div class="q-row"><span>上次收盤價</span><span>${data.prev_close ?? '-'}</span></div>
+      <div class="q-row"><span>52 週高點</span><span>${data.week52_high ?? '-'}</span></div>
+      <div class="q-row"><span>52 週低點</span><span>${data.week52_low ?? '-'}</span></div>
+    `;
+    redrawChart();
+  } catch (err) {
+    badge.textContent = '載入失敗';
+  }
+}
+
+function redrawChart() {
+  if (!chartState || !chartState.points || !chartState.points.length) return;
+  const pts = chartState.points;
   const canvas = document.getElementById('priceChart');
   const ctx = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
-  if (!hist.length) return;
-  const vals = [];
-  hist.forEach(d => { vals.push(d.close); if (d.ma5) vals.push(d.ma5); if (d.ma20) vals.push(d.ma20); });
-  const minV = Math.min(...vals) * 0.985, maxV = Math.max(...vals) * 1.015;
-  const padL = 62, padR = 20, padT = 20, padB = 30;
-  const xAt = i => padL + (i / Math.max(1, hist.length - 1)) * (W - padL - padR);
+
+  const showMA = document.getElementById('toggleMA')?.checked;
+  const vals = pts.map(p => p.price);
+  if (chartState.range === '1d' && chartState.prev_close) vals.push(chartState.prev_close);
+  if (showMA) {
+    pts.forEach(p => { if (p.ma5) vals.push(p.ma5); if (p.ma20) vals.push(p.ma20); });
+  }
+  const minV = Math.min(...vals) * 0.992;
+  const maxV = Math.max(...vals) * 1.008;
+  const padL = 66, padR = 88, padT = 26, padB = 34;
+  const xAt = i => padL + (i / Math.max(1, pts.length - 1)) * (W - padL - padR);
   const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * (H - padT - padB);
+
+  const isUp = chartState.period_diff >= 0;
+  const mainColor = isUp ? '#4ade80' : '#f87171';
+  const fillTop = isUp ? 'rgba(74, 222, 128, 0.28)' : 'rgba(248, 113, 113, 0.28)';
+
+  // 水平格線與 Y 軸刻度
   ctx.strokeStyle = '#1e293b'; ctx.fillStyle = '#94a3b8'; ctx.font = '12px sans-serif';
   for (let g = 0; g <= 4; g++) {
-    const val = minV + (g / 4) * (maxV - minV), y = yAt(val);
+    const val = minV + (g / 4) * (maxV - minV);
+    const y = yAt(val);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-    ctx.fillText(val.toFixed(1), 8, y + 4);
+    ctx.fillText(val.toFixed(2), 6, y + 4);
   }
-  function plotLine(key, color, width) {
-    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
-    let started = false;
-    hist.forEach((d, i) => {
-      if (d[key] == null) return;
-      const x = xAt(i), y = yAt(d[key]);
-      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
-    });
-    ctx.stroke();
+
+  // 上次收盤價基準虛線（1天模式顯示）
+  if (chartState.range === '1d' && chartState.prev_close) {
+    const py = yAt(chartState.prev_close);
+    ctx.save();
+    ctx.setLineDash([4, 5]);
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText('上次收盤', W - padR + 8, py - 4);
+    ctx.fillText(String(chartState.prev_close), W - padR + 8, py + 12);
   }
-  plotLine('ma20', '#f59e0b', 2); plotLine('ma5', '#38bdf8', 2); plotLine('close', '#f8fafc', 2.5);
-  ctx.fillStyle = '#94a3b8';
-  [0, Math.floor(hist.length / 2), hist.length - 1].forEach(idx => {
-    if (hist[idx]) ctx.fillText(hist[idx].date, xAt(idx) - 14, H - 8);
+
+  // 面積漸層填充
+  const grad = ctx.createLinearGradient(0, padT, 0, H - padB);
+  grad.addColorStop(0, fillTop);
+  grad.addColorStop(1, 'rgba(11, 18, 32, 0.0)');
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const x = xAt(i), y = yAt(p.price);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
+  ctx.lineTo(xAt(pts.length - 1), H - padB);
+  ctx.lineTo(xAt(0), H - padB);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // 主走勢線
+  ctx.strokeStyle = mainColor;
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const x = xAt(i), y = yAt(p.price);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // 可選 MA5 / MA20 疊加
+  if (showMA && pts.length >= 10) {
+    [['ma5', '#38bdf8'], ['ma20', '#f59e0b']].forEach(([key, col]) => {
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
+      let started = false;
+      pts.forEach((p, i) => {
+        if (p[key] == null) return;
+        const x = xAt(i), y = yAt(p[key]);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    });
+  }
+
+  // X 軸時間標記
+  ctx.fillStyle = '#94a3b8';
+  const ticks = [0, Math.floor(pts.length * 0.33), Math.floor(pts.length * 0.66), pts.length - 1];
+  ticks.forEach(idx => {
+    if (pts[idx]) ctx.fillText(pts[idx].short_x, xAt(idx) - 20, H - 10);
+  });
+
+  // 滑鼠懸停／觸控拖拉十字準線與高亮圓點
+  const tip = document.getElementById('chartTooltip');
+  if (hoverIdx !== null && pts[hoverIdx]) {
+    const hp = pts[hoverIdx];
+    const hx = xAt(hoverIdx), hy = yAt(hp.price);
+    ctx.save();
+    ctx.setLineDash([3, 4]);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke();
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.arc(hx, hy, 6, 0, Math.PI * 2);
+    ctx.fillStyle = mainColor;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#0b1220';
+    ctx.stroke();
+
+    const rect = canvas.getBoundingClientRect();
+    const cssX = (hx / W) * rect.width;
+    const cssY = (hy / H) * rect.height;
+    tip.style.display = 'block';
+    tip.textContent = `${hp.price} ${chartState.currency}  ${hp.label}`;
+    const tipX = Math.min(Math.max(10, cssX - 60), rect.width - 190);
+    const tipY = Math.max(6, cssY - 42);
+    tip.style.left = tipX + 'px';
+    tip.style.top = tipY + 'px';
+  } else {
+    tip.style.display = 'none';
+  }
 }
+
+(function bindChartDrag() {
+  const canvas = document.getElementById('priceChart');
+  function updateHover(clientX) {
+    if (!chartState || !chartState.points || !chartState.points.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * canvas.width;
+    const padL = 66, padR = 88;
+    const ratio = (relX - padL) / Math.max(1, canvas.width - padL - padR);
+    const clamped = Math.max(0, Math.min(1, ratio));
+    hoverIdx = Math.round(clamped * (chartState.points.length - 1));
+    redrawChart();
+  }
+  canvas.addEventListener('pointermove', e => updateHover(e.clientX));
+  canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); updateHover(e.clientX); });
+  canvas.addEventListener('pointerleave', () => { hoverIdx = null; redrawChart(); });
+  canvas.addEventListener('touchmove', e => { if (e.touches[0]) updateHover(e.touches[0].clientX); }, { passive: true });
+  canvas.addEventListener('touchend', () => { hoverIdx = null; redrawChart(); });
+})();
 
 async function pushCurrentToLine() {
   if (!currentStock) return;

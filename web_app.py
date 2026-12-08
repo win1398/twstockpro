@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from stock_analyzer import (
     POPULAR_ALIASES,
     analyze_stock,
+    fetch_chart_series,
     normalize_symbol,
     push_webhook_notification,
 )
@@ -58,11 +59,12 @@ LINE_OA_ID = os.getenv("LINE_OA_ID", "@779frwak")
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 
-app = FastAPI(title="TWStockPro 股票智能查詢系統 v2.0", version="2.0.0")
+app = FastAPI(title="TWStockPro 股票智能查詢系統 v3.0", version="3.0.0")
 ontology_engine = AutoOntologyEngine(BASE_DIR / "data/omni_hub.db", BASE_DIR / "data/ontology.json")
 
 # 高併發記憶體快取（降低上游請求、大幅加速回覆）
 _STOCK_CACHE: dict[str, tuple[float, dict]] = {}
+_CHART_CACHE: dict[str, tuple[float, dict]] = {}
 _HOT_CACHE: tuple[float, list[dict]] | None = None
 HOT_SYMBOLS = [
     ("2330.TW", "台積電"),
@@ -136,7 +138,7 @@ def serve_home():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "2.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "3.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -169,6 +171,25 @@ def api_stock(symbol: str = Query("2330", description="台股中文名稱或代�
     if "error" in stock:
         return JSONResponse(status_code=400, content=stock)
     return {"stock": stock, "verification": verify}
+
+
+@app.get("/api/chart")
+def api_chart(
+    symbol: str = Query("2330", description="股票代碼或中文名稱"),
+    range: str = Query("1d", description="時間區間：1d, 5d, 1mo, 6mo, ytd, 1y, 5y, max"),
+):
+    norm = normalize_symbol(symbol)
+    rk = (range or "1d").lower()
+    cache_key = f"{norm}:{rk}"
+    now = time.time()
+    cached = _CHART_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < 60:
+        return cached[1]
+    data = fetch_chart_series(norm, rk)
+    if "error" in data:
+        return JSONResponse(status_code=400, content=data)
+    _CHART_CACHE[cache_key] = (now, data)
+    return data
 
 
 @app.get("/api/hot")

@@ -285,6 +285,97 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
         return {"symbol": symbol.upper(), "error": str(exc)}
 
 
+RANGE_CONFIG = {
+    "1d": ("1d", "5m"),
+    "5d": ("5d", "15m"),
+    "1mo": ("1mo", "1d"),
+    "6mo": ("6mo", "1d"),
+    "ytd": ("ytd", "1d"),
+    "1y": ("1y", "1d"),
+    "5y": ("5y", "1wk"),
+    "max": ("max", "1mo"),
+}
+
+
+def fetch_chart_series(symbol: str, range_key: str = "1d") -> dict:
+    """抓取指定時間區間（1d/5d/1mo/6mo/ytd/1y/5y/max）之互動走勢資料與報價摘要。"""
+    norm = normalize_symbol(symbol)
+    rk = range_key.lower() if range_key else "1d"
+    y_range, y_interval = RANGE_CONFIG.get(rk, ("1d", "5m"))
+
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{norm}"
+    params = {"interval": y_interval, "range": y_range}
+    try:
+        resp = requests.get(url, params=params, headers=HEADERS, timeout=12)
+        resp.raise_for_status()
+        result = resp.json()["chart"]["result"][0]
+        meta = result.get("meta", {})
+        tz_offset = int(meta.get("gmtoffset", 28800))
+        quote = result["indicators"]["quote"][0]
+        timestamps = result.get("timestamp", [])
+        closes_raw = quote.get("close", [])
+        opens_raw = quote.get("open", [])
+        highs_raw = quote.get("high", [])
+        lows_raw = quote.get("low", [])
+
+        points = []
+        valid_closes = []
+        for ts, c in zip(timestamps, closes_raw):
+            if c is None:
+                continue
+            c_val = round(float(c), 2)
+            valid_closes.append(c_val)
+            local_dt = datetime.fromtimestamp(ts + tz_offset, tz=timezone.utc)
+            if rk == "1d":
+                ampm = "上午" if local_dt.hour < 12 else "下午"
+                h12 = local_dt.hour % 12 or 12
+                label = f"{ampm}{h12}:{local_dt.minute:02d}"
+                short_x = f"{ampm}{h12}:{local_dt.minute:02d}"
+            elif rk == "5d":
+                label = f"{local_dt.month}/{local_dt.day} {local_dt.hour:02d}:{local_dt.minute:02d}"
+                short_x = f"{local_dt.month}/{local_dt.day}"
+            else:
+                label = f"{local_dt.year}/{local_dt.month:02d}/{local_dt.day:02d}"
+                short_x = f"{local_dt.month}/{local_dt.day}" if rk in ("1mo", "6mo", "ytd", "1y") else f"{local_dt.year}/{local_dt.month:02d}"
+
+            ma5 = round(sum(valid_closes[-5:]) / 5, 2) if len(valid_closes) >= 5 else None
+            ma20 = round(sum(valid_closes[-20:]) / 20, 2) if len(valid_closes) >= 20 else None
+            points.append({"label": label, "short_x": short_x, "price": c_val, "ma5": ma5, "ma20": ma20})
+
+        if not points:
+            return {"symbol": norm, "range": rk, "error": "該時間區間暫無資料"}
+
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or points[0]["price"])
+        base_price = prev_close if rk == "1d" else points[0]["price"]
+        last_price = points[-1]["price"]
+        diff = round(last_price - base_price, 2)
+        diff_pct = round((diff / base_price) * 100.0, 2) if base_price else 0.0
+
+        valid_opens = [float(x) for x in opens_raw if x is not None]
+        valid_highs = [float(x) for x in highs_raw if x is not None]
+        valid_lows = [float(x) for x in lows_raw if x is not None]
+
+        return {
+            "symbol": norm,
+            "range": rk,
+            "currency": meta.get("currency", "USD"),
+            "last_price": last_price,
+            "prev_close": round(prev_close, 2),
+            "base_price": round(base_price, 2),
+            "period_diff": diff,
+            "period_diff_pct": diff_pct,
+            "open": round(valid_opens[0], 2) if valid_opens else None,
+            "high": round(max(valid_highs), 2) if valid_highs else None,
+            "low": round(min(valid_lows), 2) if valid_lows else None,
+            "week52_high": round(float(meta["fiftyTwoWeekHigh"]), 2) if meta.get("fiftyTwoWeekHigh") else None,
+            "week52_low": round(float(meta["fiftyTwoWeekLow"]), 2) if meta.get("fiftyTwoWeekLow") else None,
+            "volume": meta.get("regularMarketVolume"),
+            "points": points,
+        }
+    except Exception as exc:
+        return {"symbol": norm, "range": rk, "error": str(exc)}
+
+
 def push_webhook_notification(title: str, markdown_body: str) -> dict:
     """
     若環境變數設定了 Webhook，則自動推送復盤報告：
