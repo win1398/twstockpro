@@ -533,9 +533,19 @@ function redrawChart() {
   if (!chartState || !chartState.points || !chartState.points.length) return;
   const pts = chartState.points;
   const canvas = document.getElementById('priceChart');
+  const rect = canvas.getBoundingClientRect();
+  const W = Math.max(300, Math.round(rect.width || 1100));
+  const H = Math.max(260, Math.round(rect.height || 310));
+  const dpr = Math.max(2, window.devicePixelRatio || 1);
+
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
   const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
 
   const showMA = document.getElementById('toggleMA')?.checked;
   const vals = [];
@@ -546,71 +556,78 @@ function redrawChart() {
   if (chartState.range === '1d' && chartState.prev_close) vals.push(chartState.prev_close);
 
   const minV = Math.min(...vals) * 0.992, maxV = Math.max(...vals) * 1.008;
-  const padL = 68, padR = 86, padT = 26, padB = 34;
+  const padL = 64, padR = chartState.range === '1d' ? 76 : 18, padT = 22, padB = 32;
   const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
   const stepX = plotW / Math.max(1, pts.length);
   const xAt = i => padL + stepX * (i + 0.5);
-  const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * (H - padT - padB);
+  const yAt = v => padT + (1 - (v - minV) / Math.max(0.0001, maxV - minV)) * plotH;
 
-  // 水平格線與 Y 軸價格刻度
-  ctx.strokeStyle = '#1e293b'; ctx.fillStyle = '#94a3b8'; ctx.font = '12px sans-serif';
+  // 銳利水平格線與 Y 軸價格刻度
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 12px "Segoe UI","Microsoft JhengHei",sans-serif';
   for (let g = 0; g <= 4; g++) {
-    const val = minV + (g / 4) * (maxV - minV), y = yAt(val);
+    const val = minV + (g / 4) * (maxV - minV);
+    const y = Math.round(yAt(val)) + 0.5;
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-    ctx.fillText(val.toFixed(2), 6, y + 4);
+    ctx.fillText(val >= 1000 ? val.toFixed(0) : val.toFixed(2), 6, y + 4);
   }
 
   // 上次收盤價基準虛線（1天模式顯示）
   if (chartState.range === '1d' && chartState.prev_close) {
-    const py = yAt(chartState.prev_close);
-    ctx.save(); ctx.setLineDash([4, 5]); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+    const py = Math.round(yAt(chartState.prev_close)) + 0.5;
+    ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke(); ctx.restore();
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText('上次收盤', W - padR + 8, py - 4);
-    ctx.fillText(String(chartState.prev_close), W - padR + 8, py + 12);
+    ctx.font = '600 11px "Segoe UI","Microsoft JhengHei",sans-serif';
+    ctx.fillText('昨收', W - padR + 6, py - 3);
+    ctx.fillText(String(chartState.prev_close), W - padR + 6, py + 11);
   }
 
-  // 選中／懸停 K 棒高光背景條
+  // 選中／懸停 K 棒高光背景條與十字準線
   const activeIdx = hoverIdx !== null ? hoverIdx : lockedIdx;
   if (activeIdx !== null && pts[activeIdx]) {
-    const hx = xAt(activeIdx);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.10)';
-    ctx.fillRect(hx - stepX * 0.45, padT, stepX * 0.9, H - padT - padB);
-    ctx.save(); ctx.setLineDash([3, 4]); ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.1;
+    const hx = Math.round(xAt(activeIdx)) + 0.5;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.09)';
+    ctx.fillRect(Math.round(hx - stepX * 0.45), padT, Math.max(4, Math.round(stepX * 0.9)), plotH);
+    ctx.save(); ctx.setLineDash([3, 3]); ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke(); ctx.restore();
   }
 
-  // 繪製 K 棒（台灣慣例：紅漲 #ef4444 / 綠跌 #22c55e）
-  const bodyW = Math.max(3, Math.min(18, stepX * 0.66));
+  // 高清銳利 K 棒（台灣慣例：紅漲 #ef4444 / 綠跌 #22c55e）
+  const bodyW = Math.max(3, Math.min(20, Math.floor(stepX * 0.64)));
+  const wickW = bodyW >= 10 ? 2 : 1.5;
   pts.forEach((p, i) => {
-    const o = p.open ?? p.price;
-    const h = p.high ?? p.price;
-    const l = p.low ?? p.price;
-    const c = p.close ?? p.price;
+    const o = p.open ?? p.price, h = p.high ?? p.price, l = p.low ?? p.price, c = p.close ?? p.price;
     const isUpBar = c >= o;
     const col = isUpBar ? '#ef4444' : '#22c55e';
-    const x = xAt(i);
-    const yH = yAt(h), yL = yAt(l), yO = yAt(o), yC = yAt(c);
+    const x = Math.round(xAt(i)) + (wickW === 1.5 ? 0.5 : 0);
+    const yH = Math.round(yAt(h)), yL = Math.round(yAt(l));
+    const yO = Math.round(yAt(o)), yC = Math.round(yAt(c));
 
     // 上下影線
     ctx.strokeStyle = col;
-    ctx.lineWidth = Math.max(1.4, Math.min(2.4, bodyW * 0.22));
+    ctx.lineWidth = wickW;
     ctx.beginPath();
     ctx.moveTo(x, yH);
     ctx.lineTo(x, yL);
     ctx.stroke();
 
-    // K 棒實體
+    // K 棒實體（整數像素對齊無模糊）
     const topY = Math.min(yO, yC);
     const barH = Math.max(2, Math.abs(yC - yO));
     ctx.fillStyle = col;
-    ctx.fillRect(x - bodyW / 2, topY, bodyW, barH);
+    ctx.fillRect(Math.round(xAt(i) - bodyW / 2), topY, bodyW, barH);
   });
 
-  // 疊加 MA5 / MA20 均線
+  // 平滑抗鋸齒 MA5 / MA20 均線
   if (showMA && pts.length >= 6) {
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     [['ma5', '#60a5fa'], ['ma20', '#fbbf24']].forEach(([key, col]) => {
-      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.beginPath();
       let started = false;
       pts.forEach((p, i) => {
         if (p[key] == null) return;
@@ -623,8 +640,12 @@ function redrawChart() {
 
   // X 軸時間標記
   ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 12px "Segoe UI","Microsoft JhengHei",sans-serif';
   [0, Math.floor(pts.length * 0.33), Math.floor(pts.length * 0.66), pts.length - 1].forEach(idx => {
-    if (pts[idx]) ctx.fillText(pts[idx].short_x, xAt(idx) - 20, H - 10);
+    if (pts[idx]) {
+      const tx = Math.min(W - padR - 42, Math.max(padL, xAt(idx) - 20));
+      ctx.fillText(pts[idx].short_x, tx, H - 10);
+    }
   });
 
   // 點擊／滑鼠懸停 K 棒顯示：開、高、低、收 完整價格黑框
@@ -635,9 +656,6 @@ function redrawChart() {
     const isUpBar = c >= o;
     const cCol = isUpBar ? '#f87171' : '#4ade80';
     const hx = xAt(activeIdx), hy = yAt(h);
-    const rect = canvas.getBoundingClientRect();
-    const cssX = (hx / W) * rect.width;
-    const cssY = (hy / H) * rect.height;
 
     tip.style.display = 'block';
     tip.innerHTML = `
@@ -650,9 +668,9 @@ function redrawChart() {
       </div>
     `;
     const tipW = 196;
-    const leftPos = cssX + 14 + tipW < rect.width ? cssX + 14 : Math.max(8, cssX - tipW - 14);
+    const leftPos = hx + 14 + tipW < W ? hx + 14 : Math.max(8, hx - tipW - 14);
     tip.style.left = leftPos + 'px';
-    tip.style.top = Math.max(8, Math.min(rect.height - 92, cssY - 12)) + 'px';
+    tip.style.top = Math.max(8, Math.min(H - 92, hy - 12)) + 'px';
   } else {
     tip.style.display = 'none';
   }
@@ -663,8 +681,9 @@ function redrawChart() {
   function calcIdx(clientX) {
     if (!chartState || !chartState.points || !chartState.points.length) return null;
     const rect = canvas.getBoundingClientRect();
-    const relX = ((clientX - rect.left) / rect.width) * canvas.width;
-    const ratio = (relX - 68) / Math.max(1, canvas.width - 154);
+    const padL = 64, padR = chartState.range === '1d' ? 76 : 18;
+    const relX = clientX - rect.left;
+    const ratio = (relX - padL) / Math.max(1, rect.width - padL - padR);
     return Math.round(Math.max(0, Math.min(1, ratio)) * (chartState.points.length - 1));
   }
   canvas.addEventListener('pointermove', e => {
@@ -673,11 +692,7 @@ function redrawChart() {
   });
   canvas.addEventListener('pointerdown', e => {
     const idx = calcIdx(e.clientX);
-    if (idx !== null) {
-      lockedIdx = idx;
-      hoverIdx = idx;
-      redrawChart();
-    }
+    if (idx !== null) { lockedIdx = idx; hoverIdx = idx; redrawChart(); }
   });
   canvas.addEventListener('pointerleave', () => { hoverIdx = null; redrawChart(); });
   canvas.addEventListener('touchmove', e => {
@@ -686,6 +701,7 @@ function redrawChart() {
       if (idx !== null) { lockedIdx = idx; hoverIdx = idx; redrawChart(); }
     }
   }, { passive: true });
+  window.addEventListener('resize', () => redrawChart());
 })();
 
 function addToLocalWatchlist() {
