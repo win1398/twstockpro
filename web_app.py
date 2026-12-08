@@ -138,7 +138,7 @@ def serve_home():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "4.1.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -294,7 +294,6 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
                     {"type": "text", "text": f"均線 MA5/20/60：{stock['ma5']} / {stock['ma20']} / {stock['ma60']}", "size": "sm", "color": "#334155", "wrap": True},
                     {"type": "text", "text": f"RSI(14)：{stock['rsi14']}｜區間風報比：{stock.get('rr_ratio', '-')}", "size": "sm", "color": "#334155"},
                     {"type": "text", "text": f"20日支撐 / 壓力：{stock['support_20d']} / {stock['resistance_20d']}", "size": "sm", "color": "#334155"},
-                    {"type": "text", "text": f"🛡️ 形式化驗真：{verify['passed_checks']}/{verify['total_checks']} 通過", "size": "xs", "color": "#16A34A", "weight": "bold"},
                     {"type": "text", "text": f"⚠️ {alerts_text}", "size": "xs", "color": "#B45309", "wrap": True, "margin": "sm"},
                     {"type": "text", "text": f"💡 傳送「加自選 {stock['symbol']}」可加入雲端自選股", "size": "xxs", "color": "#64748B", "margin": "sm"},
                     {"type": "text", "text": "※ 僅供技術研究參考，非投資建議。", "size": "xxs", "color": "#94A3B8"},

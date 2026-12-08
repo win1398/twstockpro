@@ -135,7 +135,6 @@
       <button class="nav-btn active" onclick="showTab('stock', this)">看盤診斷</button>
       <button class="nav-btn" onclick="showTab('watchlist', this); renderWatchlist();">⭐ 我的自選</button>
       <button class="nav-btn" onclick="showTab('intel', this)">🔥 市場輿情</button>
-      <button class="nav-btn" onclick="showTab('ontology', this)">📊 數據排行</button>
       <a class="line-cta" href="https://line.me/R/ti/p/@779frwak" target="_blank">💬 免費加 LINE 查股</a>
     </div>
   </div>
@@ -201,7 +200,6 @@
           </div>
           <div class="chart-tools">
             <label style="cursor:pointer;"><input type="checkbox" id="toggleMA" checked onchange="redrawChart()" /> 疊加均線 (MA5/20)</label>
-            <span id="rVerifyBadge" style="color:var(--up);font-weight:700;"></span>
           </div>
         </div>
 
@@ -276,20 +274,7 @@
         <button id="intelBtn" class="btn-search" onclick="queryIntel()">搜尋近 30 天輿情</button>
       </div>
     </div>
-    <div class="card" style="overflow-x:auto;"><table id="intelTable"><tr><td style="color:var(--muted);">輸入關鍵字並點擊搜尋，並行掃描 Hacker News、Reddit、Polymarket 與 GitHub 真實討論。</td></tr></table></div>
-  </section>
-
-  <!-- 分頁 4：全站數據排行（Auto Ontology 統一口徑 SQL） -->
-  <section id="tab-ontology" class="section">
-    <div class="search-bar-wrap">
-      <div class="quick-row" style="margin-top:0;">
-        <button class="btn-search" onclick="queryOntology('latest_stock_scores')">📊 歷史查詢評分排行</button>
-        <button class="act-btn" onclick="queryOntology('top_community_sources')">🌐 社群熱度統計</button>
-        <button class="act-btn" onclick="queryOntology('verification_pass_rate')">🛡️ 數據驗真通過率</button>
-        <button class="act-btn" onclick="queryOntology('fake_metric_test')">⚠️ 防幻覺檢核演示</button>
-      </div>
-    </div>
-    <div id="ontologyOut" class="card"><p style="color:var(--muted);margin:0;">選擇上方項目查看經過 Auto Ontology 統一口徑核對之站內數據。</p></div>
+    <div class="card" style="overflow-x:auto;"><table id="intelTable"><tr><td style="color:var(--muted);">輸入關鍵字並點擊搜尋，即時掌握全球市場與社群近 30 天熱門討論風向。</td></tr></table></div>
   </section>
 
   <footer>
@@ -405,8 +390,6 @@ async function queryStock() {
     document.getElementById('rStrategies').innerHTML = Object.entries(strats).map(([k, val]) =>
       `<div class="strat-box"><h5>${k}視角</h5><div>${val}</div></div>`
     ).join('');
-
-    document.getElementById('rVerifyBadge').textContent = `🛡️ 數學驗真 ${v.passed_checks}/${v.total_checks}`;
 
     const activeBtn = document.querySelector('#rangeBar .range-btn.active');
     loadChartRange(currentRange, activeBtn);
@@ -604,18 +587,6 @@ async function queryIntel() {
     </tr>`).join('');
     document.getElementById('intelTable').innerHTML = `<thead><tr><th>平台</th><th>熱度</th><th>日期</th><th>討論與連結</th></tr></thead><tbody>${rows || '<tr><td colspan="4">查無資料</td></tr>'}</tbody>`;
   } finally { btn.disabled = false; }
-}
-
-async function queryOntology(metric) {
-  const out = document.getElementById('ontologyOut');
-  out.innerHTML = '⏳ 正在核對站內數據...';
-  const resp = await fetch(`/api/ontology?metric=${encodeURIComponent(metric)}`);
-  const d = await resp.json();
-  if (d.status !== 'VERIFIED_OK') {
-    out.innerHTML = `<span class="pill pill-warn">防幻覺澄清機制觸發</span><h3>${d.requested_metric}</h3><p>${d.message}</p><pre>${JSON.stringify(d.available_metrics, null, 2)}</pre>`;
-    return;
-  }
-  out.innerHTML = `<span class="pill pill-up">統一口徑數據已核對</span><h3 style="margin:10px 0 6px;">${d.label}</h3><pre>${d.sql}</pre><pre>${JSON.stringify(d.rows, null, 2)}</pre>`;
 }
 
 loadHotStrip();
