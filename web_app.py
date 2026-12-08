@@ -1,25 +1,36 @@
 ﻿# -*- coding: utf-8 -*-
 """
-TWStockPro 獨立股票查詢系統 + LINE 官方帳號雙向 Webhook 整合伺服器
-- 獨立網頁：https://twstockpro.com (本機預覽 http://127.0.0.1:8000)
-- LINE Webhook：https://twstockpro.com/line/webhook
-- 隱私權與條款：https://twstockpro.com/privacy 、 https://twstockpro.com/terms
+TWStockPro v2.0 獨立股票查詢系統 + LINE 官方帳號雙向整合伺服器（20萬用戶成長版）
+深度融合五大開源專案：
+1. Daily Stock Analysis → 台美股多策略評分、4大視角診斷、熱門紅綠燈排行、LINE 自動推播
+2. last30days           → 近30天跨平台（HN/Reddit/Polymarket/GitHub）真實社群情緒雷達
+3. Auto Ontology        → SQLite 倉儲、語義本體統一口徑 SQL、LINE 用戶專屬雲端自選股
+4. Formal Math          → 確定性規則與風報比(R/R)逐行驗真 + Lean 4 證明檔
+5. AFFiNE Workspace     → 我的自選股多維體檢表 + 一鍵分享病毒裂變卡片
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
 import re
+import time
+from urllib.parse import quote
 import requests
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from stock_analyzer import analyze_stock, normalize_symbol, push_webhook_notification
+from stock_analyzer import (
+    POPULAR_ALIASES,
+    analyze_stock,
+    normalize_symbol,
+    push_webhook_notification,
+)
 from intel_last30days import gather_last30days_intel
 from formal_verifier import verify_stock_and_intel
 from auto_ontology import AutoOntologyEngine
@@ -43,11 +54,72 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 SITE_DOMAIN = os.getenv("SITE_DOMAIN", "https://twstockpro.com").rstrip("/")
+LINE_OA_ID = os.getenv("LINE_OA_ID", "@779frwak")
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 
-app = FastAPI(title="TWStockPro 股票智能查詢系統", version="1.0.0")
+app = FastAPI(title="TWStockPro 股票智能查詢系統 v2.0", version="2.0.0")
 ontology_engine = AutoOntologyEngine(BASE_DIR / "data/omni_hub.db", BASE_DIR / "data/ontology.json")
+
+# 高併發記憶體快取（降低上游請求、大幅加速回覆）
+_STOCK_CACHE: dict[str, tuple[float, dict]] = {}
+_HOT_CACHE: tuple[float, list[dict]] | None = None
+HOT_SYMBOLS = [
+    ("2330.TW", "台積電"),
+    ("2317.TW", "鴻海"),
+    ("2454.TW", "聯發科"),
+    ("0050.TW", "台灣50"),
+    ("00878.TW", "國泰高股息"),
+    ("NVDA", "輝達"),
+    ("AAPL", "蘋果"),
+    ("TSLA", "特斯拉"),
+]
+
+
+def _get_stock_cached(raw_symbol: str) -> tuple[dict, dict | None]:
+    norm = normalize_symbol(raw_symbol)
+    now = time.time()
+    cached = _STOCK_CACHE.get(norm)
+    if cached and (now - cached[0]) < 120:
+        return cached[1]["stock"], cached[1]["verification"]
+
+    stock = analyze_stock(norm)
+    if "error" in stock:
+        return stock, None
+    verify = verify_stock_and_intel([stock], {"items": []}, BASE_DIR / "output/VerifiedBounds.lean")
+    ontology_engine.ingest_run([stock], {"query": norm, "items": []}, verify)
+    _STOCK_CACHE[norm] = (now, {"stock": stock, "verification": verify})
+    return stock, verify
+
+
+def _get_hot_stocks() -> list[dict]:
+    global _HOT_CACHE
+    now = time.time()
+    if _HOT_CACHE and (now - _HOT_CACHE[0]) < 300:
+        return _HOT_CACHE[1]
+
+    def _fetch_one(pair: tuple[str, str]) -> dict | None:
+        sym, label = pair
+        st, _ = _get_stock_cached(sym)
+        if "error" in st:
+            return None
+        return {
+            "symbol": st["symbol"],
+            "label": label,
+            "close": st["close"],
+            "currency": st["currency"],
+            "daily_change_pct": st["daily_change_pct"],
+            "strategy_score": st["strategy_score"],
+            "stance": st["stance"],
+            "rsi14": st.get("rsi14"),
+            "rr_ratio": st.get("rr_ratio"),
+        }
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = [r for r in pool.map(_fetch_one, HOT_SYMBOLS) if r]
+    rows.sort(key=lambda x: x["strategy_score"], reverse=True)
+    _HOT_CACHE = (now, rows)
+    return rows
 
 
 class PushLinePayload(BaseModel):
@@ -64,7 +136,7 @@ def serve_home():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "2.0.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -73,7 +145,7 @@ def privacy_page():
     <style>body{font-family:"Microsoft JhengHei",sans-serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.8;background:#0b1120;color:#e2e8f0;}a{color:#38bdf8;}</style></head>
     <body><h1>隱私權政策（Privacy Policy）</h1>
     <p>TWStockPro 股票智能（以下稱本服務，網址 https://twstockpro.com 及對應 LINE 官方帳號「股票智能」）重視您的個人資料保護。</p>
-    <ul><li>本服務僅於您主動查詢股票代碼或訂閱訊息時，處理必要之查詢指令與 LINE 訊息回覆，不會收集或販售您的敏感財務個資。</li>
+    <ul><li>本服務僅於您主動查詢股票代碼或設定個人自選股時，儲存必要之代碼清單與查詢紀錄，不會收集或販售您的敏感財務個資。</li>
     <li>所有公開市場行情與社群輿情皆取自公開資料來源，僅作學習與技術研究用途。</li></ul>
     <p><a href="/">← 返回 TWStockPro 首頁</a></p></body></html>"""
 
@@ -89,22 +161,19 @@ def terms_page():
 
 
 # ========================
-# 2. 股票查詢 / 社群情報 / 本體 SQL / LINE 推播 API
+# 2. 股票查詢 / 熱門排行 / 社群情報 / 本體 SQL / LINE 推播 API
 # ========================
 @app.get("/api/stock")
-def api_stock(symbol: str = Query("2330.TW", description="台股或美股代碼，例如 2330、0050、NVDA")):
-    norm = normalize_symbol(symbol)
-    stock = analyze_stock(norm)
+def api_stock(symbol: str = Query("2330", description="台股中文名稱或代碼（如 台積電、2330、00878、NVDA）")):
+    stock, verify = _get_stock_cached(symbol)
     if "error" in stock:
         return JSONResponse(status_code=400, content=stock)
-
-    verify = verify_stock_and_intel(
-        [stock],
-        {"items": []},
-        lean_output_path=BASE_DIR / "output/VerifiedBounds.lean",
-    )
-    ontology_engine.ingest_run([stock], {"query": norm, "items": []}, verify)
     return {"stock": stock, "verification": verify}
+
+
+@app.get("/api/hot")
+def api_hot():
+    return {"items": _get_hot_stocks()}
 
 
 @app.get("/api/intel")
@@ -119,8 +188,7 @@ def api_ontology(metric: str = Query("latest_stock_scores")):
 
 @app.post("/api/push-line")
 def api_push_line(payload: PushLinePayload):
-    norm = normalize_symbol(payload.symbol)
-    stock = analyze_stock(norm)
+    stock, _ = _get_stock_cached(payload.symbol)
     if "error" in stock:
         raise HTTPException(status_code=400, detail=stock["error"])
 
@@ -130,10 +198,10 @@ def api_push_line(payload: PushLinePayload):
         f"收盤：{stock['close']} {stock['currency']} {arrow}{stock['daily_change_pct']:+.2f}%\n"
         f"綜合評分：{stock['strategy_score']} 分｜{stock['stance']}\n"
         f"MA5 / MA20 / MA60：{stock['ma5']} / {stock['ma20']} / {stock['ma60']}\n"
-        f"RSI(14)：{stock['rsi14']}｜年化波動：{stock['vol_annual_pct']}%\n"
+        f"RSI(14)：{stock['rsi14']}｜風報比(R/R)：{stock.get('rr_ratio', '-')}\n"
         f"20日支撐 / 壓力：{stock['support_20d']} / {stock['resistance_20d']}\n"
         + (f"⚠️ 警報：{'；'.join(stock['alerts'])}\n" if stock.get("alerts") else "")
-        + f"\n🌐 完整互動圖表：{SITE_DOMAIN}/?symbol={stock['symbol']}\n"
+        + f"\n🌐 完整60日互動圖表：{SITE_DOMAIN}/?symbol={stock['symbol']}\n"
         "※ 僅供技術研究參考，非投資建議。"
     )
     res = push_webhook_notification(f"📈 TWStockPro 個股快訊：{stock['symbol']}", body)
@@ -141,7 +209,7 @@ def api_push_line(payload: PushLinePayload):
 
 
 # ========================
-# 3. LINE 官方帳號雙向 Webhook（Flex Message 卡片自動回覆）
+# 3. LINE 官方帳號雙向 Webhook（高留存＋病毒裂變版）
 # ========================
 def _verify_line_signature(body_bytes: bytes, signature: str | None) -> bool:
     if not LINE_CHANNEL_SECRET or not signature:
@@ -172,6 +240,14 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
     badge_color = "#22C55E" if stock["strategy_score"] >= 68 else ("#EF4444" if stock["strategy_score"] <= 38 else "#F59E0B")
     alerts_text = "；".join(stock["alerts"]) if stock.get("alerts") else "目前無重大異常波動警報"
 
+    share_msg = (
+        f"📈 我用 TWStockPro 股票智能查了 {stock['symbol']}："
+        f"收盤 {stock['close']} ({chg_prefix}{chg}%)｜評分 {stock['strategy_score']}分（{stock['stance']}）"
+        f"｜20日支撐 {stock['support_20d']} / 壓力 {stock['resistance_20d']}！"
+        f"免費查台美股與60日均線圖 👉 {SITE_DOMAIN}/?symbol={stock['symbol']}"
+    )
+    share_uri = f"https://line.me/R/msg/text/?{quote(share_msg)}"
+
     return {
         "type": "flex",
         "altText": f"TWStockPro {stock['symbol']} 收盤 {stock['close']} ({chg_prefix}{chg}%)",
@@ -182,7 +258,7 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
                 "layout": "vertical",
                 "backgroundColor": "#0F172A",
                 "contents": [
-                    {"type": "text", "text": "TWStockPro 股票智能分析", "color": "#38BDF8", "size": "xs", "weight": "bold"},
+                    {"type": "text", "text": "TWStockPro 股票智能診斷", "color": "#38BDF8", "size": "xs", "weight": "bold"},
                     {"type": "text", "text": f"{stock['symbol']}  {stock['close']} {stock['currency']}", "color": "#FFFFFF", "size": "xl", "weight": "bold", "margin": "sm"},
                     {"type": "text", "text": f"日漲跌 {chg_prefix}{chg}%｜交易日 {stock['trade_date']}", "color": chg_color, "size": "sm", "weight": "bold", "margin": "xs"},
                 ],
@@ -195,16 +271,18 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
                     {"type": "text", "text": f"策略評分：{stock['strategy_score']} 分（{stock['stance']}）", "weight": "bold", "color": badge_color, "size": "md"},
                     {"type": "separator", "margin": "sm"},
                     {"type": "text", "text": f"均線 MA5/20/60：{stock['ma5']} / {stock['ma20']} / {stock['ma60']}", "size": "sm", "color": "#334155", "wrap": True},
-                    {"type": "text", "text": f"RSI(14)：{stock['rsi14']}｜年化波動：{stock['vol_annual_pct']}%", "size": "sm", "color": "#334155"},
+                    {"type": "text", "text": f"RSI(14)：{stock['rsi14']}｜區間風報比：{stock.get('rr_ratio', '-')}", "size": "sm", "color": "#334155"},
                     {"type": "text", "text": f"20日支撐 / 壓力：{stock['support_20d']} / {stock['resistance_20d']}", "size": "sm", "color": "#334155"},
-                    {"type": "text", "text": f"形式化驗真：{verify['passed_checks']}/{verify['total_checks']} 通過", "size": "xs", "color": "#16A34A", "weight": "bold"},
+                    {"type": "text", "text": f"🛡️ 形式化驗真：{verify['passed_checks']}/{verify['total_checks']} 通過", "size": "xs", "color": "#16A34A", "weight": "bold"},
                     {"type": "text", "text": f"⚠️ {alerts_text}", "size": "xs", "color": "#B45309", "wrap": True, "margin": "sm"},
-                    {"type": "text", "text": "※ 僅供技術研究參考，非投資建議。", "size": "xxs", "color": "#94A3B8", "margin": "md"},
+                    {"type": "text", "text": f"💡 傳送「加自選 {stock['symbol']}」可加入雲端自選股", "size": "xxs", "color": "#64748B", "margin": "sm"},
+                    {"type": "text", "text": "※ 僅供技術研究參考，非投資建議。", "size": "xxs", "color": "#94A3B8"},
                 ],
             },
             "footer": {
                 "type": "box",
                 "layout": "vertical",
+                "spacing": "sm",
                 "contents": [
                     {
                         "type": "button",
@@ -212,10 +290,19 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
                         "color": "#0284C7",
                         "action": {
                             "type": "uri",
-                            "label": "🌐 在 twstockpro.com 看互動圖表",
+                            "label": "🌐 看 60 日均線與 4 大策略",
                             "uri": f"{SITE_DOMAIN}/?symbol={stock['symbol']}",
                         },
-                    }
+                    },
+                    {
+                        "type": "button",
+                        "style": "secondary",
+                        "action": {
+                            "type": "uri",
+                            "label": "📤 分享這份診斷給股友",
+                            "uri": share_uri,
+                        },
+                    },
                 ],
             },
         },
@@ -223,8 +310,11 @@ def _build_stock_flex(stock: dict, verify: dict) -> dict:
 
 
 def _extract_symbol_from_text(text: str) -> str | None:
-    cleaned = text.strip().upper().replace("查", "").replace("股價", "").strip()
-    m = re.match(r"^([A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?)$", cleaned)
+    cleaned = text.strip().replace("查", "").replace("股價", "").strip()
+    if cleaned in POPULAR_ALIASES or cleaned.upper() in POPULAR_ALIASES:
+        return cleaned
+    upper = cleaned.upper()
+    m = re.match(r"^(\^?[A-Z0-9]{1,6}(?:[\.\-][A-Z0-9]{1,4})?)$", upper)
     return m.group(1) if m else None
 
 
@@ -243,22 +333,77 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
             continue
 
         reply_token = event.get("replyToken")
+        user_id = event.get("source", {}).get("userId", "anonymous")
         user_text = (msg.get("text") or "").strip()
 
-        if user_text.lower() in {"help", "說明", "教學", "選單"}:
+        # 1. 說明 / 指令選單
+        if user_text.lower() in {"help", "說明", "教學", "選單", "指令"}:
             _reply_line_messages(reply_token, [{
                 "type": "text",
                 "text": (
-                    "📈 歡迎使用 TWStockPro 股票智能查詢！\n\n"
-                    "直接輸入以下指令即可即時查詢：\n"
-                    "• 台股代碼：2330、0050、2317\n"
-                    "• 美股代碼：NVDA、AAPL、TSLA\n"
-                    "• 社群輿情：輿情 AI Agent\n\n"
-                    f"🌐 獨立網站：{SITE_DOMAIN}"
+                    "📈 TWStockPro 股票智能指令大全：\n\n"
+                    "1️⃣ 查個股（中英文皆可）：\n"
+                    "   輸入「台積電」、「2330」、「00878」、「輝達」、「NVDA」、「大盤」\n"
+                    "2️⃣ 熱門股多空排行：\n"
+                    "   輸入「熱門」或「排行」\n"
+                    "3️⃣ 個人雲端自選股體檢：\n"
+                    "   輸入「加自選 2330」、「刪自選 2330」、「自選」\n"
+                    "4️⃣ 近30天跨平台社群輿情：\n"
+                    "   輸入「輿情 AI」或「輿情 輝達」\n\n"
+                    f"🌐 獨立完整網站：{SITE_DOMAIN}"
                 ),
             }])
             continue
 
+        # 2. 熱門多空紅綠燈排行
+        if user_text in {"熱門", "排行", "排行榜", "熱門股"}:
+            hot = _get_hot_stocks()
+            lines = ["🔥 【台美股熱門即時多空紅綠燈排行】\n"]
+            for i, h in enumerate(hot, start=1):
+                lamp = "🟢" if h["strategy_score"] >= 68 else ("🔴" if h["strategy_score"] <= 38 else "🟡")
+                sign = "+" if h["daily_change_pct"] >= 0 else ""
+                lines.append(f"{i}. {lamp} {h['label']}({h['symbol']}) {h['close']} ({sign}{h['daily_change_pct']}%)｜{h['strategy_score']}分")
+            lines.append(f"\n💡 直接輸入任一代碼看詳細診斷\n🌐 完整網站：{SITE_DOMAIN}")
+            _reply_line_messages(reply_token, [{"type": "text", "text": "\n".join(lines)}])
+            continue
+
+        # 3. 雲端自選股：加自選 / 刪自選 / 自選一鍵體檢
+        if user_text.startswith("加自選"):
+            target = user_text[3:].strip()
+            if not target:
+                _reply_line_messages(reply_token, [{"type": "text", "text": "請輸入代碼或中文名稱，例如：加自選 2330 或 加自選 台積電"}])
+                continue
+            norm = normalize_symbol(target)
+            wl = ontology_engine.add_watchlist(user_id, norm)
+            _reply_line_messages(reply_token, [{"type": "text", "text": f"⭐ 已將 {norm} 加入您的雲端自選股！\n目前自選清單：{', '.join(wl)}\n\n隨時輸入「自選」即可一鍵全盤體檢！"}])
+            continue
+
+        if user_text.startswith("刪自選"):
+            target = user_text[3:].strip()
+            norm = normalize_symbol(target)
+            wl = ontology_engine.remove_watchlist(user_id, norm)
+            _reply_line_messages(reply_token, [{"type": "text", "text": f"🗑️ 已移除 {norm}。\n目前自選清單：{', '.join(wl) if wl else '（目前為空）'}"}])
+            continue
+
+        if user_text in {"自選", "自選股", "我的自選", "體檢"}:
+            wl = ontology_engine.get_watchlist(user_id)
+            if not wl:
+                _reply_line_messages(reply_token, [{"type": "text", "text": "您還沒有設定自選股喔！\n傳送「加自選 2330」或「加自選 NVDA」即可建立專屬自選股清單。"}])
+                continue
+            lines = ["⭐ 【您的雲端自選股一鍵體檢】\n"]
+            for sym in wl[:8]:
+                st, _ = _get_stock_cached(sym)
+                if "error" in st:
+                    lines.append(f"• {sym}：暫無資料")
+                    continue
+                lamp = "🟢" if st["strategy_score"] >= 68 else ("🔴" if st["strategy_score"] <= 38 else "🟡")
+                sign = "+" if st["daily_change_pct"] >= 0 else ""
+                lines.append(f"{lamp} {st['symbol']}：{st['close']} ({sign}{st['daily_change_pct']}%)｜{st['strategy_score']}分（{st['stance']}）")
+            lines.append(f"\n🌐 網站多維追蹤表：{SITE_DOMAIN}")
+            _reply_line_messages(reply_token, [{"type": "text", "text": "\n".join(lines)}])
+            continue
+
+        # 4. 近 30 天跨平台社群輿情（last30days）
         if user_text.startswith(("輿情", "情報")):
             topic = user_text[2:].strip() or "AI Agent"
             intel = gather_last30days_intel(topic, days=30)
@@ -266,26 +411,25 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
             if not top3:
                 reply_txt = f"近 30 天暫無「{topic}」的高熱度社群情報。"
             else:
-                lines = [f"🔥 近 30 天「{topic}」社群熱議 TOP 3："]
+                lines = [f"🔥 近 30 天「{topic}」跨平台真實社群熱議 TOP 3："]
                 for i, it in enumerate(top3, start=1):
                     lines.append(f"{i}. [{it['source']}] {it['title'][:50]}\n   {it['summary']}\n   {it['url']}")
                 reply_txt = "\n\n".join(lines)
             _reply_line_messages(reply_token, [{"type": "text", "text": reply_txt}])
             continue
 
+        # 5. 個股查詢（支援中文名與代碼）
         sym = _extract_symbol_from_text(user_text)
         if sym:
-            stock = analyze_stock(sym)
-            if "error" in stock:
-                _reply_line_messages(reply_token, [{"type": "text", "text": f"查無代碼「{sym}」或暫無行情資料，請輸入正確台股（如 2330）或美股代碼（如 NVDA）。"}])
+            stock, verify = _get_stock_cached(sym)
+            if "error" in stock or not verify:
+                _reply_line_messages(reply_token, [{"type": "text", "text": f"查無「{sym}」，請輸入正確台股代碼／名稱（如 2330、台積電、00878）或美股代碼（如 NVDA、輝達）。"}])
             else:
-                verify = verify_stock_and_intel([stock], {"items": []}, BASE_DIR / "output/VerifiedBounds.lean")
-                ontology_engine.ingest_run([stock], {"query": stock["symbol"], "items": []}, verify)
                 _reply_line_messages(reply_token, [_build_stock_flex(stock, verify)])
         else:
             _reply_line_messages(reply_token, [{
                 "type": "text",
-                "text": f"請直接輸入台股代碼（如 2330、0050）或美股代碼（如 NVDA），或前往 {SITE_DOMAIN} 查看完整看板！",
+                "text": f"直接輸入股名或代碼（如「台積電」、「00878」、「NVDA」）、或輸入「熱門」、「自選」、「說明」即可體驗！\n🌐 {SITE_DOMAIN}",
             }])
 
     return {"status": "ok"}

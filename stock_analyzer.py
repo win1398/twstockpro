@@ -10,6 +10,7 @@
 from datetime import datetime, timezone
 import math
 import os
+import re
 import requests
 
 
@@ -50,16 +51,43 @@ def _rsi(values: list[float], period: int = 14) -> float | None:
     return 100.0 - (100.0 / (1.0 + rs))
 
 
+POPULAR_ALIASES = {
+    "大盤": "^TWII", "加權": "^TWII", "加權指數": "^TWII", "台股": "^TWII",
+    "台積電": "2330.TW", "護國神山": "2330.TW", "鴻海": "2317.TW", "聯發科": "2454.TW",
+    "廣達": "2382.TW", "緯創": "3231.TW", "技嘉": "2376.TW", "華碩": "2357.TW",
+    "微星": "2377.TW", "奇鋐": "3017.TW", "世芯": "3661.TW", "創意": "3443.TW",
+    "台達電": "2308.TW", "聯電": "2303.TW", "日月光": "3711.TW", "大立光": "3008.TW",
+    "欣興": "3037.TW", "長榮": "2603.TW", "陽明": "2609.TW", "萬海": "2615.TW",
+    "長榮航": "2618.TW", "華航": "2610.TW", "中鋼": "2002.TW", "台塑": "1301.TW",
+    "中華電": "2412.TW", "富邦金": "2881.TW", "國泰金": "2882.TW", "中信金": "2891.TW",
+    "玉山金": "2884.TW", "兆豐金": "2886.TW", "第一金": "2892.TW", "元大金": "2885.TW",
+    "開發金": "2883.TW", "凱基金": "2883.TW", "統一": "1216.TW", "台灣50": "0050.TW",
+    "元大台灣50": "0050.TW", "高股息": "0056.TW", "元大高股息": "0056.TW",
+    "國泰永續高股息": "00878.TW", "群益高息": "00919.TW", "復華科技優息": "00929.TW",
+    "美債": "00679B.TWO", "輝達": "NVDA", "英偉達": "NVDA", "蘋果": "AAPL",
+    "特斯拉": "TSLA", "微軟": "MSFT", "谷歌": "GOOGL", "亞馬遜": "AMZN",
+    "臉書": "META", "超微": "AMD", "英特爾": "INTC", "台積電ADR": "TSM",
+    "博通": "AVGO", "美超微": "SMCI", "比特幣": "BTC-USD", "以太幣": "ETH-USD",
+}
+
+
 def normalize_symbol(raw: str) -> str:
-    """智慧辨識台股／美股代碼：純數字 4-6 碼（含 ETF 如 0050、00878）自動補上 .TW。"""
-    s = (raw or "").strip().upper()
+    """智慧辨識台股中文名稱與代碼：支援中文別名與純數字自動補 .TW。"""
+    s = (raw or "").strip()
     if not s:
         return "2330.TW"
-    if "." in s:
-        return s
-    if s.isdigit() and 4 <= len(s) <= 6:
-        return f"{s}.TW"
-    return s
+    if s in POPULAR_ALIASES:
+        return POPULAR_ALIASES[s]
+    su = s.upper()
+    if su in POPULAR_ALIASES:
+        return POPULAR_ALIASES[su]
+    if "." in su or su.startswith("^") or "-" in su:
+        return su
+    if su.isdigit() and 4 <= len(su) <= 6:
+        return f"{su}.TW"
+    if re.match(r"^\d{4,5}[A-Z]$", su):
+        return f"{su}.TWO"
+    return su
 
 
 def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
@@ -197,6 +225,31 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
                 "ma20": round(sum(sub[-20:]) / 20, 2) if len(sub) >= 20 else None,
             })
 
+        # 計算風險報酬比 (Risk / Reward Ratio) 與 4 大策略視角解讀
+        upside = max(0.01, resistance_20d - last_close)
+        downside = max(0.01, last_close - support_20d)
+        rr_ratio = round(upside / downside, 2)
+
+        strategies = {
+            "短線動能": (
+                f"RSI(14)={round(rsi14,1) if rsi14 else '-'}，MACD柱狀體{'翻正偏多' if macd_hist > 0 else '偏弱整理'}；"
+                f"{'短線動能轉強，留意突破壓力位量能。' if (ma5 and ma20 and ma5 > ma20 and macd_hist > 0) else '短線尚未明確轉強，宜等待均線翻揚。'}"
+            ),
+            "波段趨勢": (
+                f"股價{'站穩' if (ma60 and last_close > ma60) else '低於'}季線({round(ma60,2) if ma60 else '-'})，"
+                f"20日區間 {round(support_20d,2)} ~ {round(resistance_20d,2)}；"
+                f"{'中線結構偏多，可沿月線觀察。' if (ma60 and last_close > ma60) else '中線仍在修正結構，切勿盲目接刀。'}"
+            ),
+            "存股穩健": (
+                f"年化波動率 {round(vol_annual_pct,1)}%，"
+                f"{'波動偏高，適合分批小額佈局控制風險。' if vol_annual_pct >= 35 else '波動相對溫和，適合搭配基本面定期分批觀察。'}"
+            ),
+            "風控防禦": (
+                f"20日強支撐參考 {round(support_20d,2)}，上檔壓力 {round(resistance_20d,2)}，區間風報比約 {rr_ratio}；"
+                f"{'上檔空間相對下檔較具優勢，但仍須嚴守支撐防守線。' if rr_ratio >= 1.5 else '目前貼近壓力或風報比偏低，追高風險較高。'}"
+            ),
+        }
+
         return {
             "symbol": symbol.upper(),
             "short_name": meta.get("shortName") or meta.get("longName") or symbol.upper(),
@@ -218,11 +271,13 @@ def analyze_stock(symbol: str, range_period: str = "6mo") -> dict:
             "boll_lower": round(boll_lower, 2),
             "support_20d": round(support_20d, 2),
             "resistance_20d": round(resistance_20d, 2),
+            "rr_ratio": rr_ratio,
             "vol_annual_pct": round(vol_annual_pct, 2),
             "strategy_score": score,
             "stance": stance,
             "signals": signals,
             "alerts": alerts,
+            "strategies": strategies,
             "history": history,
             "disclaimer": "僅作學習與技術研究，不構成任何投資建議。",
         }

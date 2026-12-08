@@ -69,8 +69,46 @@ class AutoOntologyEngine:
                     all_passed INTEGER NOT NULL,
                     details_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS user_watchlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    added_at TEXT NOT NULL,
+                    UNIQUE(user_id, symbol)
+                );
                 """
             )
+
+    def add_watchlist(self, user_id: str, symbol: str) -> list[str]:
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO user_watchlists (user_id, symbol, added_at) VALUES (?, ?, ?)",
+                (user_id, symbol.upper(), now_iso),
+            )
+            rows = conn.execute(
+                "SELECT symbol FROM user_watchlists WHERE user_id = ? ORDER BY id ASC", (user_id,)
+            ).fetchall()
+        return [r["symbol"] for r in rows]
+
+    def remove_watchlist(self, user_id: str, symbol: str) -> list[str]:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM user_watchlists WHERE user_id = ? AND symbol = ?",
+                (user_id, symbol.upper()),
+            )
+            rows = conn.execute(
+                "SELECT symbol FROM user_watchlists WHERE user_id = ? ORDER BY id ASC", (user_id,)
+            ).fetchall()
+        return [r["symbol"] for r in rows]
+
+    def get_watchlist(self, user_id: str) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT symbol FROM user_watchlists WHERE user_id = ? ORDER BY id ASC", (user_id,)
+            ).fetchall()
+        return [r["symbol"] for r in rows]
 
     def ingest_run(self, stock_reports: list[dict], intel_report: dict, verify_report: dict) -> None:
         """將當次執行的股票分析、社群情報與驗真稽核寫入統一倉儲。"""
