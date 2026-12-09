@@ -258,7 +258,7 @@ def serve_sitemap():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "7.1.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
+    return {"status": "ok", "version": "7.2.0", "site": SITE_DOMAIN, "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.get("/privacy", response_class=HTMLResponse)
@@ -642,6 +642,75 @@ def _extract_symbol_from_text(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _build_guide_flex(is_welcome: bool = False) -> dict:
+    head_title = "👋 歡迎加入 TWStockPro！" if is_welcome else "📖 功能與關鍵字一覽"
+    head_sub = "免費台美股看盤小幫手，3秒馬上上手" if is_welcome else "直接打下面關鍵字，或點按鈕馬上試"
+
+    def _feat(icon_title: str, desc: str) -> dict:
+        return {
+            "type": "box",
+            "layout": "vertical",
+            "margin": "md",
+            "contents": [
+                {"type": "text", "text": icon_title, "size": "sm", "weight": "bold", "color": "#0F172A"},
+                {"type": "text", "text": desc, "size": "xs", "color": "#475569", "wrap": True, "margin": "xs"},
+            ],
+        }
+
+    return {
+        "type": "flex",
+        "altText": "TWStockPro 功能與關鍵字教學",
+        "quickReply": _quick_reply_bar(),
+        "contents": {
+            "type": "bubble",
+            "header": {
+                "type": "box",
+                "layout": "vertical",
+                "backgroundColor": "#0F172A",
+                "paddingAll": "18px",
+                "contents": [
+                    {"type": "text", "text": head_title, "color": "#FFFFFF", "size": "lg", "weight": "bold"},
+                    {"type": "text", "text": head_sub, "color": "#94A3B8", "size": "xs", "margin": "xs"},
+                ],
+            },
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "16px",
+                "contents": [
+                    _feat("1️⃣ 查個股（含三大法人・KD・殖利率）", "直接打中文股名或代碼就好\n👉 例如：台積電、00878、輝達、NVDA"),
+                    {"type": "separator", "margin": "md", "color": "#F1F5F9"},
+                    _feat("2️⃣ 盤中到價提醒（免費自動通知）", "打「提醒 股名 目標價」系統幫你盯盤\n👉 例如：提醒 台積電 2100\n👉 查清單打：我的提醒"),
+                    {"type": "separator", "margin": "md", "color": "#F1F5F9"},
+                    _feat("3️⃣ 查個股最新財經新聞", "想看今天為什麼漲跌，直接問新聞\n👉 例如：新聞 台積電、新聞 輝達"),
+                    {"type": "separator", "margin": "md", "color": "#F1F5F9"},
+                    _feat("4️⃣ 我的雲端自選股體檢", "查完股票點「⭐ 加入自選」就能收藏\n👉 查清單打：自選（點 ✕ 可移除）"),
+                    {"type": "separator", "margin": "md", "color": "#F1F5F9"},
+                    _feat("5️⃣ 熱門多空排行 ＆ 台股大盤", "👉 輸入「熱門」或「大盤」馬上查看"),
+                ],
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "spacing": "sm",
+                "paddingAll": "14px",
+                "contents": [
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "sm",
+                        "contents": [
+                            {"type": "button", "style": "primary", "color": "#2563EB", "height": "sm", "action": {"type": "message", "label": "📈 試查台積電", "text": "台積電"}},
+                            {"type": "button", "style": "secondary", "height": "sm", "action": {"type": "message", "label": "🔥 看熱門排行", "text": "熱門"}},
+                        ],
+                    },
+                    {"type": "button", "style": "secondary", "height": "sm", "action": {"type": "uri", "label": "🌐 開啟 K 棒走勢與存股計算網站", "uri": SITE_DOMAIN}},
+                ],
+            },
+        },
+    }
+
+
 @app.post("/line/webhook")
 async def line_webhook(request: Request, x_line_signature: str | None = Header(default=None)):
     body = await request.body()
@@ -650,36 +719,26 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
 
     payload = json.loads(body.decode("utf-8"))
     for event in payload.get("events", []):
-        if event.get("type") != "message":
+        ev_type = event.get("type")
+        reply_token = event.get("replyToken")
+
+        # 新好友加入瞬間自動送出「3秒上手互動指南」卡片
+        if ev_type == "follow" and reply_token:
+            _reply_line_messages(reply_token, [_build_guide_flex(is_welcome=True)])
+            continue
+
+        if ev_type != "message":
             continue
         msg = event.get("message", {})
         if msg.get("type") != "text":
             continue
 
-        reply_token = event.get("replyToken")
         user_id = event.get("source", {}).get("userId", "anonymous")
         user_text = (msg.get("text") or "").strip()
 
-        # 1. 說明 / 指令選單（親切無 AI 味、精準斷行）
-        if user_text.lower() in {"help", "說明", "教學", "選單", "指令", "嗨", "你好", "hi", "hello"}:
-            _reply_line_messages(reply_token, [{
-                "type": "text",
-                "quickReply": _quick_reply_bar(),
-                "text": (
-                    "哈囉！歡迎來到 TWStockPro 👋\n"
-                    "這裡幫你快速看台美股重點：\n\n"
-                    "🔍 查個股（含三大法人＋KD）\n"
-                    "直接打股名或代碼就好\n"
-                    "例如：台積電、00878、NVDA\n\n"
-                    "🔔 設到價提醒（盤中自動通知）\n"
-                    "例如：提醒 台積電 2100\n"
-                    "輸入「我的提醒」可管理提醒\n\n"
-                    "📰 看個股新聞\n"
-                    "例如：新聞 台積電\n\n"
-                    "⭐ 管自選\n"
-                    "輸入「自選」一次體檢持股 👇"
-                ),
-            }])
+        # 1. 說明 / 功能 / 關鍵字查詢（直接回傳互動教學 Flex 卡片）
+        if user_text.lower() in {"help", "說明", "教學", "使用教學", "功能", "關鍵字", "怎麼用", "選單", "指令", "嗨", "你好", "hi", "hello"}:
+            _reply_line_messages(reply_token, [_build_guide_flex(is_welcome=False)])
             continue
 
         # 2. 熱門多空紅綠燈排行（升級為可點擊 Flex 卡片）
@@ -897,16 +956,7 @@ async def line_webhook(request: Request, x_line_signature: str | None = Header(d
                 user_wl = ontology_engine.get_watchlist(user_id)
                 _reply_line_messages(reply_token, [_build_stock_flex(stock, verify, in_watchlist=(stock["symbol"] in user_wl))])
         else:
-            _reply_line_messages(reply_token, [{
-                "type": "text",
-                "quickReply": _quick_reply_bar(),
-                "text": (
-                    "想查哪一檔股票呢？\n"
-                    "直接輸入中文或代碼就好\n"
-                    "例如：台積電、鴻海、00878、NVDA\n\n"
-                    "也可以直接點下面的按鈕 👇"
-                ),
-            }])
+            _reply_line_messages(reply_token, [_build_guide_flex(is_welcome=False)])
 
     return {"status": "ok"}
 
